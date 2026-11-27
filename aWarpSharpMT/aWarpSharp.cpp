@@ -656,8 +656,6 @@ static void orig_Warp_c(const unsigned char *srcp8,const unsigned char *edgep8,u
 			continue;
 		}
 
-		const int32_t ym1=y-1;
-		
 		for (int x=0; x<width; x++)
 		{
 			const int gx=above[max(0,x-1)]-above[min(wm1,x+1)];
@@ -668,7 +666,7 @@ static void orig_Warp_c(const unsigned char *srcp8,const unsigned char *edgep8,u
 			
 			int dy=clamp(2*floor_div(gy*128*depth,65536),-32768,32767);
 			
-			dy=clamp(dy,max(-ym1*256,-16384),min((height-ym1)*256-1,16384));
+			dy=clamp(dy,max(-y*256,-16384),min((height-1-y)*256-1,16384));
 			
 			const int ix=floor_div(dx,256),iy=floor_div(dy,256);
 			int sx=x+ix,sy=y+iy;
@@ -721,8 +719,6 @@ static void orig_Warp_MT_c(const unsigned char *srcp8,const unsigned char *edgep
 			continue;
 		}
 
-		const int32_t ym1=y-1;
-		
 		for (int x=0; x<width; x++)
 		{
 			const int gx=above[max(0,x-1)]-above[min(wm1,x+1)];
@@ -733,7 +729,7 @@ static void orig_Warp_MT_c(const unsigned char *srcp8,const unsigned char *edgep
 			
 			int dy=clamp(2*floor_div(gy*128*depth,65536),-32768,32767);
 			
-			dy=clamp(dy,max(-ym1*256,-16384),min((height-ym1)*256-1,16384));
+			dy=clamp(dy,max(-y*256,-16384),min((height-1-y)*256-1,16384));
 			
 			const int ix=floor_div(dx,256),iy=floor_div(dy,256);
 			int sx=x+ix,sy=y+iy;
@@ -2930,6 +2926,23 @@ static void Sobel_16_MT(const unsigned char *psrc,unsigned char *pdst,const int3
 }
 
 
+static AVS_FORCEINLINE uint8_t BlurR6_Pixel_8(const uint8_t *psrc,const int32_t x,const int32_t width)
+{
+    const int32_t wm1=width-1;
+
+    const int32_t a1=avg(psrc[max(0,x-1)],psrc[min(wm1,x+1)]);
+    const int32_t a2=avg(psrc[max(0,x-2)],psrc[min(wm1,x+2)]);
+    const int32_t a3=avg(psrc[max(0,x-3)],psrc[min(wm1,x+3)]);
+    const int32_t a4=avg(psrc[max(0,x-4)],psrc[min(wm1,x+4)]);
+    const int32_t a5=avg(psrc[max(0,x-5)],psrc[min(wm1,x+5)]);
+    const int32_t a6=avg(psrc[max(0,x-6)],psrc[min(wm1,x+6)]);
+
+    const int32_t b1=avg(avg(a2,a1),psrc[x]);
+    const int32_t b2=avg(avg(a6,a5),avg(a4,a3));
+
+    return(static_cast<uint8_t>(avg(avg(b2,b1),b1)));
+}
+
 // WxH min: 1x12, mul: 1x1 (write 16x1)
 // (6+5+4+3)/16 + (2+1)*3/16 + (0)*6/16
 static void BlurR6_8(unsigned char *const psrc,unsigned char *const ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
@@ -2956,21 +2969,23 @@ static void BlurR6_8(unsigned char *const psrc,unsigned char *const ptmp,const i
 	  }
 	else
 	{
-		const int32_t offsetw1=src_row_size-16-6,offsetw2=src_row_size-16;
-		int32_t src_row_size_16w = (src_row_size-12 + 15) >> 4;
-		const bool testw=(12+(src_row_size_16w << 4))>abs(src_pitch)?true:false;
-		if (testw) src_row_size_16w--;
+		const int32_t left=min(6,src_row_size);
+		const int32_t src_row_size_16w=max(0,src_row_size-12)>>4;
+		const int32_t right=left+(src_row_size_16w<<4);
 
-		// SSE2 version
 		for (int32_t y=0; y<src_height; y++)
 		{
-			JPSDR_H_BlurR6a_8_SSE2(psrc2,ptmp2);
-			JPSDR_H_BlurR6_8_SSE2(psrc2+6,ptmp2+6,src_row_size_16w);
-			if (testw) JPSDR_H_BlurR6b_8_SSE2(psrc2+offsetw1,ptmp2+offsetw1);
-			JPSDR_H_BlurR6c_8_SSE2(psrc2+offsetw2,ptmp2+offsetw2);
+			for (int32_t x=0; x<left; x++)
+				ptmp2[x]=BlurR6_Pixel_8(psrc2,x,src_row_size);
 
-			psrc2 += src_pitch;
-			ptmp2 += tmp_pitch;
+			if (src_row_size_16w>0)
+				JPSDR_H_BlurR6_8_SSE2(psrc2+6,ptmp2+6,src_row_size_16w);
+
+			for (int32_t x=right; x<src_row_size; x++)
+				ptmp2[x]=BlurR6_Pixel_8(psrc2,x,src_row_size);
+
+			psrc2+=src_pitch;
+			ptmp2+=tmp_pitch;
 		}
 	  }
   }
@@ -3213,23 +3228,25 @@ static void BlurR6_8_MT_H(unsigned char *const psrc,unsigned char *const ptmp,co
 	  }
 	else
 	{
-		const int32_t offsetw1=src_row_size-16-6,offsetw2=src_row_size-16;
-		int32_t src_row_size_16w = (src_row_size-12 + 15) >> 4;
-		const bool testw=(12+(src_row_size_16w << 4))>abs(src_pitch)?true:false;
-		if (testw) src_row_size_16w--;
+		const int32_t left=min(6,src_row_size);
+		const int32_t src_row_size_16w=max(0,src_row_size-12)>>4;
+		const int32_t right=left+(src_row_size_16w<<4);
 
-		// SSE2 version
 		for (int32_t y=ymin; y<ymax; y++)
 		{
-			JPSDR_H_BlurR6a_8_SSE2(psrc2,ptmp2);
-			JPSDR_H_BlurR6_8_SSE2(psrc2+6,ptmp2+6,src_row_size_16w);
-			if (testw) JPSDR_H_BlurR6b_8_SSE2(psrc2+offsetw1,ptmp2+offsetw1);
-			JPSDR_H_BlurR6c_8_SSE2(psrc2+offsetw2,ptmp2+offsetw2);
+			for (int32_t x=0; x<left; x++)
+				ptmp2[x]=BlurR6_Pixel_8(psrc2,x,src_row_size);
 
-			psrc2 += src_pitch;
-			ptmp2 += tmp_pitch;
+			if (src_row_size_16w>0)
+				JPSDR_H_BlurR6_8_SSE2(psrc2+6,ptmp2+6,src_row_size_16w);
+
+			for (int32_t x=right; x<src_row_size; x++)
+				ptmp2[x]=BlurR6_Pixel_8(psrc2,x,src_row_size);
+
+			psrc2+=src_pitch;
+			ptmp2+=tmp_pitch;
 		}
-	  }
+	}
   }
   else
   {
@@ -4185,6 +4202,57 @@ static void BlurR2_16_MT_V(unsigned char *const psrc,unsigned char *const ptmp,c
 }
 
 
+template<typename pixel_t>
+static void GuideChroma_411_c(const pixel_t *py,pixel_t *pu, const int32_t src_pitch_y,const int32_t dst_pitch_uv,
+    const int32_t dst_width_uv,const int32_t ymin, const int32_t ymax,bool cplace_mpeg2_flag)
+{
+    py+=src_pitch_y*ymin;
+    pu+=dst_pitch_uv*ymin;
+
+    // MPEG-2 chroma placement
+    if (cplace_mpeg2_flag)
+    {
+        for (int32_t y=ymin; y<ymax; y++)
+        {
+            // Left edge
+            pu[0]=static_cast<pixel_t>((10*py[0]+3*py[1]+2*py[2]+py[3]+8)>>4);
+
+            for (int32_t x=1; x<dst_width_uv; x++)
+            {
+                const int32_t x_4=x<<2;
+
+                pu[x]=static_cast<pixel_t>(
+                    (py[x_4-3]+2*py[x_4-2]+3*py[x_4-1]
+                    +4*py[x_4]+3*py[x_4+1]+2*py[x_4+2]
+                    +py[x_4+3]+8)>>4);
+            }
+
+            py+=src_pitch_y;
+            pu+=dst_pitch_uv;
+        }
+    }
+
+    // MPEG-1 chroma placement
+    else
+    {
+        for (int32_t y=ymin; y<ymax; y++)
+        {
+            for (int32_t x=0; x<dst_width_uv; x++)
+            {
+                const int32_t x_4=x<<2;
+
+                pu[x]=static_cast<pixel_t>(
+                    (py[x_4]+py[x_4+1]+py[x_4+2]
+                    +py[x_4+3]+2)>>2);
+            }
+
+            py+=src_pitch_y;
+            pu+=dst_pitch_uv;
+        }
+    }
+}
+
+
 static bool GuideChroma_8(const unsigned char *py,unsigned char *pu,const int32_t src_pitch_y,const int32_t dst_pitch_uv,
 	const int32_t dst_height_uv,const int32_t dst_width_uv,const int32_t subspl_dst_h_l2,
 	const int32_t subspl_dst_v_l2,bool cplace_mpeg2_flag)
@@ -4297,6 +4365,16 @@ static bool GuideChroma_8(const unsigned char *py,unsigned char *pu,const int32_
 	return(true);
   }
 
+  // 4:1:1
+  else if ((subspl_dst_h_l2==2) && (subspl_dst_v_l2==0))
+  {
+    GuideChroma_411_c<uint8_t>(py,pu,src_pitch_y,
+		dst_pitch_uv,dst_width_uv,0,dst_height_uv,
+        cplace_mpeg2_flag);
+
+    return(true);
+  }
+
   // 4:4:4
   else if ((subspl_dst_h_l2==0) && (subspl_dst_v_l2==0))
   {
@@ -4370,7 +4448,7 @@ static bool GuideChroma_16(const unsigned char *py_,unsigned char *pu_,const int
 					const int32_t x_2=x << 1;
 					const int avg1=(py[x_2]+py[x_2+1]+1)>>1;
 					const int avg2=(py[src_pitch_y2+x_2]+py[src_pitch_y2+x_2+1]+1)>>1;
-					pu[x]= static_cast <uint16_t> (avg1 + avg2 + 1) >> 1;
+					pu[x]= static_cast <uint16_t> ((avg1 + avg2 + 1) >> 1);
 				}
 		      py += src_pitch_y;
 			  pu += dst_pitch_uv2;
@@ -4425,7 +4503,7 @@ static bool GuideChroma_16(const unsigned char *py_,unsigned char *pu_,const int
 				for (int32_t x=0; x<dst_width_uv; x++)
 				{
 					const int32_t x_2=x << 1;
-					pu[x] = static_cast <uint16_t> (py[x_2]+py[x_2]+1)>>1;
+					pu[x] = static_cast <uint16_t> ((py[x_2]+py[x_2+1]+1)>>1);
 				}
 			py += src_pitch_y2;
 			pu += dst_pitch_uv2;
@@ -4436,6 +4514,16 @@ static bool GuideChroma_16(const unsigned char *py_,unsigned char *pu_,const int
 	return(true);
   }
 
+  // 4:1:1
+  else if ((subspl_dst_h_l2==2) && (subspl_dst_v_l2==0))
+  {
+    GuideChroma_411_c<uint16_t>(py,pu,src_pitch_y2,
+		dst_pitch_uv2,dst_width_uv,0,dst_height_uv,
+        cplace_mpeg2_flag);
+
+    return(true);
+  }
+ 
   // 4:4:4
   else if ((subspl_dst_h_l2==0) && (subspl_dst_v_l2==0))
   {
@@ -4567,6 +4655,14 @@ void GuideChroma_8_MT(const unsigned char *py,unsigned char *pu,const int32_t sr
 
   }
 
+  // 4:1:1
+  else if ((subspl_dst_h_l2==2) && (subspl_dst_v_l2==0))
+  {
+    GuideChroma_411_c<uint8_t>(py,pu,src_pitch_y,
+        dst_pitch_uv,dst_width_uv,ymin,ymax,
+        cplace_mpeg2_flag);
+  }
+
   // 4:4:4
   else if ((subspl_dst_h_l2==0) && (subspl_dst_v_l2==0))
   {
@@ -4605,16 +4701,16 @@ void GuideChroma_16_MT(const unsigned char *py_,unsigned char *pu_,const int32_t
     {
       for (int32_t y=ymin; y<ymax; y++)
       {
-        int32_t c2 = py[0]+py[src_pitch_y];
+        int32_t c2 = py[0]+py[src_pitch_y2];
 
         for (int32_t x=0; x<dst_width_uv; x++)
         {
 		  const int32_t x_2=x << 1;
           const int32_t c0=c2;
-          const int32_t c1=py[x_2]+py[src_pitch_y+x_2];
+          const int32_t c1=py[x_2]+py[src_pitch_y2+x_2];
 
-          c2 = py[x_2+1]+py[src_pitch_y+x_2+1];
-          pu[x] = static_cast <unsigned char> ((c0 + (c1<<1) + c2 + 4) >> 3);
+          c2 = py[x_2+1]+py[src_pitch_y2+x_2+1];
+          pu[x] = static_cast <uint16_t> ((c0 + (c1<<1) + c2 + 4) >> 3);
         }
         py += src_pitch_y;
         pu += dst_pitch_uv2;
@@ -4644,7 +4740,7 @@ void GuideChroma_16_MT(const unsigned char *py_,unsigned char *pu_,const int32_t
 					const int avg1=(py[x_2]+py[x_2+1]+1)>>1;
 					const int avg2=(py[src_pitch_y2+x_2]+py[src_pitch_y2+x_2+1]+1)>>1;
 
-					pu[x]= static_cast <uint16_t> (avg1 + avg2 + 1) >> 1;
+					pu[x]= static_cast <uint16_t> ((avg1 + avg2 + 1) >> 1);
 				}
 				py += src_pitch_y;
 				pu += dst_pitch_uv2;
@@ -4673,7 +4769,7 @@ void GuideChroma_16_MT(const unsigned char *py_,unsigned char *pu_,const int32_t
           const int32_t c1=py[x_2];
 
           c2 = py[x_2+1];
-          pu[x] = static_cast <unsigned char> ((c0 + (c1 << 1) + c2 + 2) >> 2);
+          pu[x] = static_cast <uint16_t> ((c0 + (c1 << 1) + c2 + 2) >> 2);
         }
         py += src_pitch_y2;
         pu += dst_pitch_uv2;
@@ -4701,7 +4797,7 @@ void GuideChroma_16_MT(const unsigned char *py_,unsigned char *pu_,const int32_t
 				{
 					const int32_t x_2=x << 1;
 
-					pu[x] = static_cast <uint16_t> (py[x_2]+py[x_2]+1)>>1;
+					pu[x] = static_cast <uint16_t> ((py[x_2]+py[x_2+1]+1)>>1);
 				}
 				py += src_pitch_y2;
 				pu += dst_pitch_uv2;
@@ -4709,6 +4805,14 @@ void GuideChroma_16_MT(const unsigned char *py_,unsigned char *pu_,const int32_t
 		}
     }	// MPEG-1
 
+  }
+
+  // 4:1:1
+  else if ((subspl_dst_h_l2==2) && (subspl_dst_v_l2==0))
+  {
+    GuideChroma_411_c<uint16_t>(py,pu,src_pitch_y2,
+        dst_pitch_uv2,dst_width_uv,ymin,ymax,
+        cplace_mpeg2_flag);
   }
 
   // 4:4:4
@@ -4740,6 +4844,12 @@ static bool GuideChroma_Test(const int32_t subspl_dst_h_l2,const int32_t subspl_
   else if ((subspl_dst_h_l2==1) && (subspl_dst_v_l2==0))
   {
 	return(true);
+  }
+
+  // 4:1:1
+  else if ((subspl_dst_h_l2==2) && (subspl_dst_v_l2==0))
+  {
+    return(true);
   }
 
   // 4:4:4

@@ -2912,6 +2912,18 @@ JPSDR_H_BlurR6_8_AVX proc public frame
     
 JPSDR_H_BlurR6_8_AVX_1:
     vmovdqa xmm7,XMMWORD ptr[rax]
+
+    cmp rcx,6
+    jae short JPSDR_H_BlurR6_8_AVX_1_Compute
+
+    lea r8d,[ecx-1]
+    vpxor xmm0,xmm0,xmm0
+    vmovd xmm1,r8d
+    vpshufb xmm1,xmm1,xmm0
+    vpminub xmm1,xmm1,XMMWORD ptr[r9]
+    vpshufb xmm7,xmm7,xmm1
+
+JPSDR_H_BlurR6_8_AVX_1_Compute:
     vpalignr xmm0,xmm6,xmm5,10
     vpalignr xmm2,xmm7,xmm6,6
     vpavgb xmm0,xmm0,xmm2
@@ -2951,7 +2963,7 @@ JPSDR_H_BlurR6_8_AVX_2:
     vpshufb xmm1,xmm1,xmm0
     vpminub xmm1,xmm1,XMMWORD ptr[r9]	;0x0F0E..00
     vpshufb xmm6,xmm6,xmm1
-    vpsrldq xmm7,xmm7,15
+    vpsrldq xmm7,xmm6,15
     vpshufb xmm7,xmm7,xmm0
     vpalignr xmm0,xmm6,xmm5,10
     vpalignr xmm2,xmm7,xmm6,6
