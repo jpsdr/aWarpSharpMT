@@ -19,6 +19,8 @@
 #include <immintrin.h> // _mm_undefined
 
 #include "./avs/minmax.h"
+#include <stdexcept>
+#include <functional>
 #include "./aWarpSharp.h"
 
 // For VS2010
@@ -4893,6 +4895,169 @@ static void SetPlane_16(PVideoFrame &dst, int plane,const uint16_t value, const 
 }
 
 
+// **********************************************************************************************************
+// aWarpSharp_ext: 32 bits float, mode, wmode, type 2..4 (MarcFD's blurs) and original=true.
+// The processing is in aWarpSharp_ext.cpp (plain C++), here it is only connected to the thread pool.
+// **********************************************************************************************************
+
+// Runs the bands of rows of the engine on the threads of the pool (f_process=200).
+class ExtPool : public awx::Parallel
+{
+public:
+	ExtPool(uint32_t _UserId,int8_t _idxPool,uint8_t _threads_number,Public_MT_Data_Thread *_th,MT_Data_Info_WarpSharp *_dt) :
+		UserId(_UserId),idxPool(_idxPool),threads_number(_threads_number),th(_th),dt(_dt) {}
+
+	virtual void Run(int rows,const std::function<void(int,int)> &task)
+	{
+		if ((threads_number<2) || (rows<2*(int)threads_number))
+		{
+			if (rows>0) task(0,rows);
+			return;
+		}
+
+		for(uint8_t i=0; i<threads_number; i++)
+		{
+			dt[i].ext_task=(void *)&task;
+			dt[i].ext_y0=(int32_t)(((int64_t)rows*i)/threads_number);
+			dt[i].ext_y1=(int32_t)(((int64_t)rows*(i+1))/threads_number);
+			th[i].f_process=200;
+		}
+		if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+		for(uint8_t i=0; i<threads_number; i++)
+			th[i].f_process=0;
+	}
+
+private:
+	uint32_t UserId;
+	int8_t idxPool;
+	uint8_t threads_number;
+	Public_MT_Data_Thread *th;
+	MT_Data_Info_WarpSharp *dt;
+};
+
+
+// Builds the frame with the engine. edge: second clip frame of aWarp/aWarp4, srcmul: 4 for aWarp4 (source 4 times bigger).
+static PVideoFrame Ext_ProcessFrame(const char *name,const awx::Engine *engine,const VideoInfo &vi,int srcmul,
+	bool has_at_least_v8,bool grey,bool isAlphaChannel,PVideoFrame &src,PVideoFrame *edge,
+	Public_MT_Data_Thread *MT_Thread,MT_Data_Info_WarpSharp *MT_Data,uint8_t threads_number,uint32_t UserId,bool sleep,
+	IScriptEnvironment *env)
+{
+	PVideoFrame dst = (has_at_least_v8)?env->NewVideoFrameP(vi,&src):env->NewVideoFrame(vi,64);
+
+	static const int planes[3]={PLANAR_Y,PLANAR_U,PLANAR_V};
+	const int np=grey ? 1:3;
+
+	awx::FrameView sv,ev;
+	awx::FrameOut ov;
+
+	for(int i=0; i<np; i++)
+	{
+		sv.data[i]=src->GetReadPtr(planes[i]);
+		sv.stride[i]=src->GetPitch(planes[i]);
+		if (edge!=NULL)
+		{
+			ev.data[i]=(*edge)->GetReadPtr(planes[i]);
+			ev.stride[i]=(*edge)->GetPitch(planes[i]);
+		}
+		ov.data[i]=dst->GetWritePtr(planes[i]);
+		ov.stride[i]=dst->GetPitch(planes[i]);
+	}
+
+	Public_MT_Data_Thread MT_ThreadGF[MAX_MT_THREADS];
+	MT_Data_Info_WarpSharp MT_DataGF[MAX_MT_THREADS];
+
+	memcpy(MT_ThreadGF,MT_Thread,sizeof(Public_MT_Data_Thread)*MAX_MT_THREADS);
+	memcpy(MT_DataGF,MT_Data,sizeof(MT_Data_Info_WarpSharp)*MAX_MT_THREADS);
+
+	int8_t idxPool=-1;
+
+	for(uint8_t i=0; i<threads_number; i++)
+		MT_ThreadGF[i].pData=(void *)MT_DataGF;
+
+	if (threads_number>1)
+	{
+		if ((!poolInterface->RequestThreadPool(UserId,idxPool,threads_number,MT_ThreadGF)) || (idxPool==-1))
+			env->ThrowError("%s: Error with the TheadPool while requesting threadpool!",name);
+	}
+
+	ExtPool pool(UserId,idxPool,threads_number,MT_ThreadGF,MT_DataGF);
+	bool ok=true;
+	char msg[512];
+
+	msg[0]=0;
+	try
+	{
+		engine->Process(sv,ev,ov,(threads_number>1) ? &pool:NULL);
+	}
+	catch(const std::exception &e)
+	{
+		ok=false;
+		strncpy(msg,e.what(),sizeof(msg)-1);
+		msg[sizeof(msg)-1]=0;
+	}
+
+	if (threads_number>1)
+	{
+		for(uint8_t i=0; i<threads_number; i++)
+			MT_ThreadGF[i].f_process=0;
+
+		poolInterface->ReleaseThreadPool(UserId,sleep,idxPool);
+	}
+
+	if (!ok) env->ThrowError("%s: %s",name,msg);
+
+	if (isAlphaChannel && !grey)
+	{
+		// The engine doesn't touch the alpha plane: copy it (aWarp4: take one sample of 4x4).
+		const int ps=vi.ComponentSize();
+		const unsigned char *pa=src->GetReadPtr(PLANAR_A);
+		unsigned char *pd=dst->GetWritePtr(PLANAR_A);
+		const int sp=src->GetPitch(PLANAR_A),dp=dst->GetPitch(PLANAR_A);
+		const int h=dst->GetHeight(PLANAR_A),w=dst->GetRowSize(PLANAR_A)/ps;
+
+		if (pa!=NULL && pd!=NULL)
+		{
+			for(int y=0; y<h; y++)
+			{
+				if (srcmul==1) memcpy(pd+(size_t)y*dp,pa+(size_t)y*sp,(size_t)w*ps);
+				else
+				{
+					for(int x=0; x<w; x++)
+						memcpy(pd+(size_t)y*dp+(size_t)x*ps,pa+(size_t)(y*srcmul)*sp+(size_t)(x*srcmul)*ps,ps);
+				}
+			}
+		}
+	}
+
+	return(dst);
+}
+
+// Builds the engine of a filter, the error message goes to the user.
+static awx::Engine *Ext_CreateEngine(const char *name,const awx::Params &p,const VideoInfo &vi,bool grey,uint8_t threads,
+	IScriptEnvironment *env)
+{
+	awx::Format f;
+
+	f.width=vi.width;
+	f.height=vi.height;
+	f.bits=vi.BitsPerComponent();
+	f.planes=grey ? 1:3;
+	f.ssw=grey ? 0:vi.GetPlaneWidthSubsampling(PLANAR_U);
+	f.ssh=grey ? 0:vi.GetPlaneHeightSubsampling(PLANAR_U);
+
+	try
+	{
+		return(new awx::Engine(p,f));
+	}
+	catch(const std::exception &e)
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("%s: %s",name,e.what());
+	}
+	return(NULL);
+}
+
+
 static void CopyPlane(PVideoFrame &src, PVideoFrame &dst, int plane, const VideoInfo &dst_vi)
 {
   const int src_pitch = src->GetPitch(plane);
@@ -5112,6 +5277,7 @@ static uint8_t CreateMTData(MT_Data_Info_WarpSharp MT_Data[],uint8_t threads_num
 aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_type, int _depth, int _chroma, int _depthC,
 	bool _cplace_mpeg2_flag, int _blur_levelV, int _depthV, int _depthVC, int _blur_levelC, int _blur_levelVC,
 	int _threshC,bool _original,int _original_depth,bool _original_show,int _original_bm,
+	int _mode,int _wmode,
 	uint8_t _threads,bool _sleep, bool negativePrefetch,bool _avsp,IScriptEnvironment *env) :
     GenericVideoFilter(_child), thresh(_thresh), blur_level(_blur_level), blur_type(_blur_type), depth(_depth),
 		chroma(_chroma), depthC(_depthC), cplace_mpeg2_flag(_cplace_mpeg2_flag), blur_levelV(_blur_levelV),
@@ -5130,10 +5296,10 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 
 	if (grey) chroma = 1;
 
-	if (pixelsize>2)
+	if (pixelsize>4)
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aWarpSharp: Only 8 -> 16 bits supported");
+		env->ThrowError("aWarpSharp: Only 8 -> 32 bits supported");
 	}
 	if (!(vi.IsYUV() && vi.IsPlanar()))
 	{
@@ -5170,10 +5336,10 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aWarpSharp: 'blurVC' must be >=0");
 	}
-	if ((blur_type<0) || (blur_type>1))
+	if ((blur_type<0) || (blur_type>4))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aWarpSharp: 'type' must be 0,1");
+		env->ThrowError("aWarpSharp: 'type' must be 0..4");
 	}
 	if ((depth<-128) || (depth>127))
 	{
@@ -5199,6 +5365,37 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aWarpSharp: 'depthVC' must be -128..127");
+	}
+
+	mode=_mode;
+	wmode=_wmode;
+	ext_engine=NULL;
+	if ((mode<0) || (mode>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aWarpSharp: 'mode' must be 0,1");
+	}
+	if ((wmode<0) || (wmode>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aWarpSharp: 'wmode' must be 0,1");
+	}
+	use_ext=(pixelsize==4) || (mode!=0) || (wmode!=0) || (blur_type>=2) || original;
+	if (use_ext)
+	{
+		awx::Params p;
+
+		p.kind=original ? awx::KindWarpSharp : awx::KindWarpSharp2;
+		p.thresh=thresh; p.threshC=threshC;
+		p.blur=blur_level; p.blurV=blur_levelV; p.blurC=blur_levelC; p.blurVC=blur_levelVC;
+		p.type=blur_type;
+		p.depth=depth; p.depthV=depthV; p.depthC=depthC; p.depthVC=depthVC;
+		p.chroma=chroma;
+		p.mpeg2=cplace_mpeg2_flag;
+		p.mode=mode; p.wmode=wmode;
+		p.original=original; p.origDepth=original_depth; p.origShow=original_show;
+
+		ext_engine=Ext_CreateEngine("aWarpSharp",p,vi,grey,threads,env);
 	}
 
 	StaticThreadpoolF=StaticThreadpool;
@@ -5249,6 +5446,7 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 
 aWarpSharp::~aWarpSharp()
 {
+	delete ext_engine;
 	if (threads_number>1) poolInterface->RemoveUserId(UserId);
 	if (threads>1) poolInterface->DeAllocateAllThreads(true);
 }
@@ -5276,6 +5474,11 @@ void aWarpSharp::StaticThreadpool(void *ptr)
 	
 	switch(data->f_process)
 	{
+		case 200 :
+			// aWarpSharp_ext: band of rows of the engine
+			if (mt_data_inf->ext_y1>mt_data_inf->ext_y0)
+				(*(const std::function<void(int,int)> *)mt_data_inf->ext_task)(mt_data_inf->ext_y0,mt_data_inf->ext_y1);
+			break;
 		case 1 :
 			Sobel_8_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
 				mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->src_Y_h,
@@ -5719,8 +5922,18 @@ void aWarpSharp::StaticThreadpool(void *ptr)
 }
 
 
+PVideoFrame aWarpSharp::GetFrame_Ext(int n, IScriptEnvironment *env)
+{
+	PVideoFrame src = child->GetFrame(n, env);
+
+	return(Ext_ProcessFrame("aWarpSharp",ext_engine,vi,1,has_at_least_v8,grey,isAlphaChannel,src,NULL,MT_Thread,MT_Data,threads_number,UserId,sleep,env));
+}
+
+
 PVideoFrame __stdcall aWarpSharp::GetFrame(int n, IScriptEnvironment *env)
 {
+	if (use_ext) return(GetFrame_Ext(n,env));
+
 	PVideoFrame src = child->GetFrame(n, env);
 	PVideoFrame dst = (has_at_least_v8)?env->NewVideoFrameP(vi,&src):env->NewVideoFrame(vi,64);
 	PVideoFrame tmp = env->NewVideoFrame(vi,64);
@@ -6556,7 +6769,7 @@ NOT_ORIGINAL:
 }
 
 
-aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,int _mode,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	bool _avsp, IScriptEnvironment *env) :
     GenericVideoFilter(_child), thresh(_thresh), chroma(_chroma),threshC(_threshC),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
@@ -6571,10 +6784,10 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _thr
 
     if (grey) chroma = 1;
 
-	if (pixelsize>2)
+	if (pixelsize>4)
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aSobel: Only 8 -> 16 bits supported");
+		env->ThrowError("aSobel: Only 8 -> 32 bits supported");
 	}
 	if (!(vi.IsYUV() && vi.IsPlanar()))
 	{
@@ -6595,6 +6808,27 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _thr
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aSobel: 'chroma' must be 0..6");
+	}
+
+	mode=_mode;
+	wmode=0;
+	ext_engine=NULL;
+	if ((mode<0) || (mode>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aSobel: 'mode' must be 0,1");
+	}
+	use_ext=(pixelsize==4) || (mode!=0);
+	if (use_ext)
+	{
+		awx::Params p;
+
+		p.kind=awx::KindSobel;
+		p.thresh=thresh; p.threshC=threshC;
+		p.chroma=chroma;
+		p.mode=mode;
+
+		ext_engine=Ext_CreateEngine("aSobel",p,vi,grey,threads,env);
 	}
 
 	StaticThreadpoolF=StaticThreadpool;
@@ -6645,6 +6879,7 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _thr
 
 aSobel::~aSobel()
 {
+	delete ext_engine;
 	if (threads_number>1) poolInterface->RemoveUserId(UserId);
 	if (threads>1) poolInterface->DeAllocateAllThreads(true);
 }
@@ -6671,6 +6906,11 @@ void aSobel::StaticThreadpool(void *ptr)
 	
 	switch(data->f_process)
 	{
+		case 200 :
+			// aWarpSharp_ext: band of rows of the engine
+			if (mt_data_inf->ext_y1>mt_data_inf->ext_y0)
+				(*(const std::function<void(int,int)> *)mt_data_inf->ext_task)(mt_data_inf->ext_y0,mt_data_inf->ext_y1);
+			break;
 		case 1 :
 			Sobel_8_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
 				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,
@@ -6709,8 +6949,18 @@ void aSobel::StaticThreadpool(void *ptr)
 }
 
 
+PVideoFrame aSobel::GetFrame_Ext(int n, IScriptEnvironment *env)
+{
+	PVideoFrame src = child->GetFrame(n, env);
+
+	return(Ext_ProcessFrame("aSobel",ext_engine,vi,1,has_at_least_v8,grey,isAlphaChannel,src,NULL,MT_Thread,MT_Data,threads_number,UserId,sleep,env));
+}
+
+
 PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 {
+	if (use_ext) return(GetFrame_Ext(n,env));
+
   PVideoFrame src = child->GetFrame(n, env);
   PVideoFrame dst = (has_at_least_v8)?env->NewVideoFrameP(vi,&src):env->NewVideoFrame(vi,64);
 
@@ -6894,10 +7144,10 @@ aBlur::aBlur(PClip _child, int _blur_level, int _blur_type, int _chroma, int _bl
 
 	if (grey) chroma = 1;
 
-	if (pixelsize>2)
+	if (pixelsize>4)
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aBlur: Only 8 -> 16 bits supported");
+		env->ThrowError("aBlur: Only 8 -> 32 bits supported");
 	}
 	if (!(vi.IsYUV() && vi.IsPlanar()))
 	{
@@ -6924,15 +7174,31 @@ aBlur::aBlur(PClip _child, int _blur_level, int _blur_type, int _chroma, int _bl
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aBlur: 'blurVC' must be >=0");
 	}
-	if ((blur_type<0) || (blur_type>1))
+	if ((blur_type<0) || (blur_type>4))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aBlur: 'type' must be 0,1");
+		env->ThrowError("aBlur: 'type' must be 0..4");
 	}
 	if ((chroma<0) || (chroma>6))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aBlur: 'chroma' must be 0..6");
+	}
+
+	mode=0;
+	wmode=0;
+	ext_engine=NULL;
+	use_ext=(pixelsize==4) || (blur_type>=2);
+	if (use_ext)
+	{
+		awx::Params p;
+
+		p.kind=awx::KindBlur;
+		p.blur=blur_level; p.blurV=blur_levelV; p.blurC=blur_levelC; p.blurVC=blur_levelVC;
+		p.type=blur_type;
+		p.chroma=chroma;
+
+		ext_engine=Ext_CreateEngine("aBlur",p,vi,grey,threads,env);
 	}
 
 	StaticThreadpoolF=StaticThreadpool;
@@ -6983,6 +7249,7 @@ aBlur::aBlur(PClip _child, int _blur_level, int _blur_type, int _chroma, int _bl
 
 aBlur::~aBlur()
 {
+	delete ext_engine;
 	if (threads_number>1) poolInterface->RemoveUserId(UserId);
 	if (threads>1) poolInterface->DeAllocateAllThreads(true);
 }
@@ -7008,6 +7275,11 @@ void aBlur::StaticThreadpool(void *ptr)
 	
 	switch(data->f_process)
 	{
+		case 200 :
+			// aWarpSharp_ext: band of rows of the engine
+			if (mt_data_inf->ext_y1>mt_data_inf->ext_y0)
+				(*(const std::function<void(int,int)> *)mt_data_inf->ext_task)(mt_data_inf->ext_y0,mt_data_inf->ext_y1);
+			break;
 		case 1 :
 			BlurR2_8_MT_H((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
 				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,true,
@@ -7222,8 +7494,18 @@ void aBlur::StaticThreadpool(void *ptr)
 }
 
 
+PVideoFrame aBlur::GetFrame_Ext(int n, IScriptEnvironment *env)
+{
+	PVideoFrame src = child->GetFrame(n, env);
+
+	return(Ext_ProcessFrame("aBlur",ext_engine,vi,1,has_at_least_v8,grey,isAlphaChannel,src,NULL,MT_Thread,MT_Data,threads_number,UserId,sleep,env));
+}
+
+
 PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 {
+	if (use_ext) return(GetFrame_Ext(n,env));
+
   PVideoFrame src = child->GetFrame(n,env);
   PVideoFrame tmp = (has_at_least_v8)?env->NewVideoFrameP(vi,&src):env->NewVideoFrame(vi,64);
   env->MakeWritable(&src);
@@ -7502,7 +7784,7 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 
 
 aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, bool _cplace_mpeg2_flag,
-	int _depthV, int _depthVC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+	int _depthV, int _depthVC,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	bool _avsp, IScriptEnvironment *env) :
     GenericVideoFilter(_child), edges(_edges), depth(_depth), chroma(_chroma), depthC(_depthC), cplace_mpeg2_flag(_cplace_mpeg2_flag),
 		depthV(_depthV),depthVC(_depthVC),sleep(_sleep),threads(_threads),avsp(_avsp)
@@ -7520,10 +7802,10 @@ aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, b
 
     if (grey) chroma = 1;
 
-	if (pixelsize>2)
+	if (pixelsize>4)
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aWarp: Only 8 -> 16 bits supported");
+		env->ThrowError("aWarp: Only 8 -> 32 bits supported");
 	}
 	if (!(vi.IsYUV() && vi.IsPlanar() && vi2.IsYUV() && vi2.IsPlanar()))
 	{
@@ -7565,6 +7847,28 @@ aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, b
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aWarp: both sources must have the same colorspace");
+	}
+
+	mode=0;
+	wmode=_wmode;
+	ext_engine=NULL;
+	if ((wmode<0) || (wmode>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aWarp: 'wmode' must be 0,1");
+	}
+	use_ext=(pixelsize==4) || (wmode!=0);
+	if (use_ext)
+	{
+		awx::Params p;
+
+		p.kind=awx::KindWarp;
+		p.depth=depth; p.depthV=depthV; p.depthC=depthC; p.depthVC=depthVC;
+		p.chroma=chroma;
+		p.mpeg2=cplace_mpeg2_flag;
+		p.wmode=wmode;
+
+		ext_engine=Ext_CreateEngine("aWarp",p,vi,grey,threads,env);
 	}
 
 	StaticThreadpoolF=StaticThreadpool;
@@ -7615,6 +7919,7 @@ aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, b
 
 aWarp::~aWarp()
 {
+	delete ext_engine;
 	if (threads_number>1) poolInterface->RemoveUserId(UserId);
 	if (threads>1) poolInterface->DeAllocateAllThreads(true);
 }
@@ -7641,6 +7946,11 @@ void aWarp::StaticThreadpool(void *ptr)
 	
 	switch(data->f_process)
 	{
+		case 200 :
+			// aWarpSharp_ext: band of rows of the engine
+			if (mt_data_inf->ext_y1>mt_data_inf->ext_y0)
+				(*(const std::function<void(int,int)> *)mt_data_inf->ext_task)(mt_data_inf->ext_y0,mt_data_inf->ext_y1);
+			break;
 		case 1 :
 			Warp0_8_MT((const unsigned char*)mt_data_inf->src_Y1,(const unsigned char*)mt_data_inf->src_Y2,
 				(unsigned char*)mt_data_inf->dst_Y1,
@@ -7731,8 +8041,19 @@ void aWarp::StaticThreadpool(void *ptr)
 }
 
 
+PVideoFrame aWarp::GetFrame_Ext(int n, IScriptEnvironment *env)
+{
+	PVideoFrame src = child->GetFrame(n, env);
+	PVideoFrame edge = edges->GetFrame(n, env);
+
+	return(Ext_ProcessFrame("aWarp",ext_engine,vi,1,has_at_least_v8,grey,isAlphaChannel,src,&edge,MT_Thread,MT_Data,threads_number,UserId,sleep,env));
+}
+
+
 PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 {
+	if (use_ext) return(GetFrame_Ext(n,env));
+
   PVideoFrame src = child->GetFrame(n, env);
   PVideoFrame edg = edges->GetFrame(n, env);
   PVideoFrame dst = (has_at_least_v8)?env->NewVideoFrameP(vi,&src):env->NewVideoFrame(vi,64);
@@ -8096,10 +8417,10 @@ aWarp4::aWarp4(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC,
 
     if (grey) chroma = 1;
 
-	if (pixelsize>2)
+	if (pixelsize>4)
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aWarp4: Only 8 -> 16 bits supported");
+		env->ThrowError("aWarp4: Only 8 -> 32 bits supported");
 	}
 	if (!(vi.IsYUV() && vi.IsPlanar() && vi2.IsYUV() && vi2.IsPlanar()))
 	{
@@ -8145,6 +8466,22 @@ aWarp4::aWarp4(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC,
 	}
 
     vi=vi2;
+
+	mode=0;
+	wmode=0;
+	ext_engine=NULL;
+	use_ext=(pixelsize==4);
+	if (use_ext)
+	{
+		awx::Params p;
+
+		p.kind=awx::KindWarp4;
+		p.depth=depth; p.depthV=depthV; p.depthC=depthC; p.depthVC=depthVC;
+		p.chroma=chroma;
+		p.mpeg2=cplace_mpeg2_flag;
+
+		ext_engine=Ext_CreateEngine("aWarp4",p,vi,grey,threads,env);
+	}
 
 	StaticThreadpoolF=StaticThreadpool;
 
@@ -8193,6 +8530,7 @@ aWarp4::aWarp4(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC,
 
 aWarp4::~aWarp4()
 {
+	delete ext_engine;
 	if (threads_number>1) poolInterface->RemoveUserId(UserId);
 	if (threads>1) poolInterface->DeAllocateAllThreads(true);
 }
@@ -8219,6 +8557,11 @@ void aWarp4::StaticThreadpool(void *ptr)
 	
 	switch(data->f_process)
 	{
+		case 200 :
+			// aWarpSharp_ext: band of rows of the engine
+			if (mt_data_inf->ext_y1>mt_data_inf->ext_y0)
+				(*(const std::function<void(int,int)> *)mt_data_inf->ext_task)(mt_data_inf->ext_y0,mt_data_inf->ext_y1);
+			break;
 		case 1 :
 			Warp2_8_MT((const unsigned char*)mt_data_inf->src_Y1,(const unsigned char*)mt_data_inf->src_Y2,
 				(unsigned char*)mt_data_inf->dst_Y1,
@@ -8309,8 +8652,19 @@ void aWarp4::StaticThreadpool(void *ptr)
 }
 
 
+PVideoFrame aWarp4::GetFrame_Ext(int n, IScriptEnvironment *env)
+{
+	PVideoFrame src = child->GetFrame(n, env);
+	PVideoFrame edge = edges->GetFrame(n, env);
+
+	return(Ext_ProcessFrame("aWarp4",ext_engine,vi,4,has_at_least_v8,grey,isAlphaChannel,src,&edge,MT_Thread,MT_Data,threads_number,UserId,sleep,env));
+}
+
+
 PVideoFrame __stdcall aWarp4::GetFrame(int n, IScriptEnvironment *env)
 {
+	if (use_ext) return(GetFrame_Ext(n,env));
+
   PVideoFrame src = child->GetFrame(n, env);
   PVideoFrame edg = edges->GetFrame(n, env);
   PVideoFrame dst = (has_at_least_v8)?env->NewVideoFrameP(vi,&src):env->NewVideoFrame(vi,64);
@@ -8625,6 +8979,16 @@ static bool is_cplace_mpeg2(const AVSValue &args, int pos)
 }
 
 
+// Default number of blur passes by type: 0 radius 6 (2), 1 radius 2 (3), MarcFD's 2 HQ (6), 3 fast 3-pass (6), 4 fast 1-pass (2)
+// (the same blur as aWarpSharp(blurlevel=2)). An invalid type is refused by the constructor.
+static int DefaultBlurPasses(int type)
+{
+	static const int passes[5]={2,3,6,6,2};
+
+	return((type>=0 && type<=4) ? passes[type]:2);
+}
+
+
 AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnvironment *env)
 {
 	int threads,prefetch,thread_level;
@@ -8718,7 +9082,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
 	  thresh=args[1].AsInt(0x80);
 	  blurt=args[3].AsInt(0);
-	  args[2].Defined() ? blur=args[2].AsInt(-1) : blur=((blurt==0) ? 2:3);
+	  args[2].Defined() ? blur=args[2].AsInt(-1) : blur=DefaultBlurPasses(blurt);
 	  depth=args[4].AsInt(16);
 	  args[6].Defined() ? depthC=args[6].AsInt(128) : depthC=(vi.Is444() ? depth:(depth>>1));
 	  args[8].Defined() ? blurV=args[8].AsInt(-1) : blurV=blur;
@@ -8729,22 +9093,22 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  args[13].Defined() ? threshC=args[13].AsInt(-1) : threshC=thresh;
 
     return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,args[5].AsInt(4),depthC,is_cplace_mpeg2(args,7),
-		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,2,threads_number,sleep,negativePrefetch,avsp,env);
+		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,2,args[21].AsInt(0),args[22].AsInt(0),
+		threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 1 :
 	  {
 	  if (!aWarpSharp_Enable_SSE2) env->ThrowError("aWarpSharp: SSE2 capable CPU is required");
 
-	const bool original = args[7].AsBool(false);
+	// "original" is the default, it's the aWarpSharp2 path with MarcFD's mask, blur and warp (aWarpSharp_ext)
+	const bool original = args[7].AsBool(true);
 	
 	const double original_d = args[1].AsFloat(16.0);
 	const double original_t = args[3].AsFloat(0.5);
 
     if (original)
 	{
-      if ((!vi.IsYV12()) || (vi.ComponentSize()!=1))
-        env->ThrowError("aWarpSharp(original=true): 8-bit YV12 input is required");
       if ((args[5].AsInt(2)<0) || (args[5].AsInt(2)>2))
         env->ThrowError("aWarpSharp(original=true): bm must be 0..2");
       if (!((original_d>=0.0) && (original_d<=64.0)))
@@ -8757,7 +9121,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
         env->ThrowError("aWarpSharp(original=true): cm must be 0..2");
     }
 
-    const int original_depth = (original) ? int(original_d*args[2].AsInt(2)*128.0) : 0;
+    const int original_depth = (original) ? int(original_d*args[2].AsInt(2)*128.0) : 0; // 0..32768, the engine limits it to 32767
 	blurt = (args[5].AsInt(2)!=2)?1:0;
     const int blurlevel = args[2].AsInt(2);
     const unsigned int cm = args[4].AsInt(1);
@@ -8831,21 +9195,42 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  }
 
 	  thresh=int(args[3].AsFloat(0.5)*256.0);
-	  if (original) thresh &= 255; // beta 1 passes the threshold as a byte
-	  blur=(original) ? blurlevel : ((blurt==1)?(blurlevel*3):blurlevel);
-	  depth=int(args[1].AsFloat(16.0)*blurlevel*0.5);
-	  if (original) depth=min(depth,127); // full precision is in original_depth
-	  depthC=vi.Is444() ? depth:(depth>>1);
+	  int chroma_v,mode_v=0,wmode_v=0;
+
+	  if (original)
+	  {
+		  // aWarpSharp2 with MarcFD's mask (mode=1), blur (type 2..4 for bm 0..2) and warp (wmode=1).
+		  // bm 0 and 1 run three passes per blur level, the warp takes original_depth (finer than depth) directly.
+		  static const int types[3]={2,3,4},chromas[3]={2,4,3};
+		  const int bm=args[5].AsInt(2);
+		  const int k=(bm==2) ? 1:3;
+
+		  thresh &= 255; // beta 1 passes the threshold as a byte
+		  blurt=types[bm];
+		  blur=blurlevel*k;
+		  blurC=(blurlevel/2)*k;
+		  depth=depthC=0; // not used, the depth is original_depth
+		  chroma_v=chromas[cm];
+		  mode_v=1;
+		  wmode_v=1;
+	  }
+	  else
+	  {
+		  blur=(blurt==1)?(blurlevel*3):blurlevel;
+		  depth=int(args[1].AsFloat(16.0)*blurlevel*0.5);
+		  depthC=vi.Is444() ? depth:(depth>>1);
+		  blurC=(blur+1)>>1;
+		  chroma_v=(cm<4)?map[cm]:-1;
+	  }
 	  blurV=blur;
 	  depthV=depth;
 	  depthVC=depthC;
-	  blurC=(blur+1)>>1;
 	  blurVC=blurC;
 	  threshC=thresh;
 
-    return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,(original && (cm==0)) ? 2 : ((cm<4)?map[cm]:-1),depthC,false,
+    return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,chroma_v,depthC,false,
 		blurV,depthV,depthVC,blurC,blurVC,threshC,original,original_depth,args[6].AsBool(false),args[5].AsInt(2),
-		threads_number,sleep,negativePrefetch,avsp,env);
+		mode_v,wmode_v,threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 2 :
@@ -8922,7 +9307,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  thresh=args[1].AsInt(0x80);
 	  args[3].Defined() ? threshC=args[3].AsInt(-1) : threshC=thresh;
 
-	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,threads_number,sleep,negativePrefetch,avsp,env);
+	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,args[11].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 3 :
@@ -8997,7 +9382,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  }
 
 	  blurt=args[2].AsInt(1);
-	  args[1].Defined() ? blur=args[1].AsInt(-1) : blur=((blurt==0) ? 2:3);
+	  args[1].Defined() ? blur=args[1].AsInt(-1) : blur=DefaultBlurPasses(blurt);
 	  args[4].Defined() ? blurV=args[4].AsInt(-1) : blurV=blur;
 	  args[5].Defined() ? blurC=args[5].AsInt(-1) : blurC=(blur+1)>>1;
 	  args[6].Defined() ? blurVC=args[6].AsInt(-1) : blurVC=blurC;
@@ -9082,7 +9467,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  args[7].Defined() ? depthVC=args[7].AsInt(128) : depthVC=depthC;
 
     return new aWarp(args[0].AsClip(),args[1].AsClip(),depth,args[3].AsInt(4),depthC,is_cplace_mpeg2(args,5),
-		depthV,depthVC,threads_number,sleep,negativePrefetch,avsp,env);
+		depthV,depthVC,args[15].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 5 :
@@ -9202,15 +9587,15 @@ AvisynthPluginInit3(IScriptEnvironment* env, const AVS_Linkage* const vectors)
   aWarpSharp_Enable_AVX=(env->GetCPUFlags() & CPUF_AVX)!=0;
 
   env->AddFunction("aWarpSharp2", "c[thresh]i[blur]i[type]i[depth]i[chroma]i[depthC]i[cplace]s[blurV]i[depthV]i[depthVC]i" \
-	  "[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)0);
+	  "[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mode]i[wmode]i", Create_aWarpSharp, (void*)0);
   env->AddFunction("aWarpSharp", "c[depth]f[blurlevel]i[thresh]f[cm]i[bm]i[show]b[original]b" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)1);
   env->AddFunction("aSobel", "c[thresh]i[chroma]i[threshC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)2);
+	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mode]i", Create_aWarpSharp, (void*)2);
   env->AddFunction("aBlur", "c[blur]i[type]i[chroma]i[blurV]i[blurC]i[blurVC]i" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)3);
   env->AddFunction("aWarp", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)4);
+	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[wmode]i", Create_aWarpSharp, (void*)4);
   env->AddFunction("aWarp4", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)5);
 

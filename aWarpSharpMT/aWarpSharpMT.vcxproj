@@ -151,12 +151,14 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="aWarpSharp.cpp" />
+    <ClCompile Include="aWarpSharp_ext.cpp" />
     <ClCompile Include="ThreadPool.cpp" />
     <ClCompile Include="ThreadPoolInterface.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="avisynth.h" />
     <ClInclude Include="aWarpSharp.h" />
+    <ClInclude Include="aWarpSharp_ext.h" />
     <ClInclude Include="ThreadPool.h" />
     <ClInclude Include="ThreadPoolDef.h" />
     <ClInclude Include="ThreadPoolInterface.h" />

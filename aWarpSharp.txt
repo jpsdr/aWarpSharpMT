@@ -23,8 +23,21 @@ aWarpSharp package 2016.06.23 - a WarpSharpening filter for Avisynth+ and AviSyn
   but with several bugfixes and optimizations. In addition to complete algorithm
   filter aWarpSharp2 parts of algorithm are also available as aSobel, aBlur, aWarp.
 
-  Requires planar YUV and at least MMXExt capable CPU, optimized for Nehalem, blur
-  will be more precise around frame borders if SSSE3 is available.
+  Requires planar YUV (8 to 16 bits integer or 32 bits float) and at least MMXExt capable
+  CPU, optimized for Nehalem, blur will be more precise around frame borders if SSSE3
+  is available.
+
+  Version 2.3.0 (ported from Selur's aWarpSharpMT rewrite, without changing the asm code):
+  - 32 bits float input in all the functions.
+  - new "mode" parameter of aSobel and aWarpSharp2: 0 is SEt's edge mask (same as before),
+    1 is MarcFD's edge mask.
+  - new "type" 2, 3 and 4 of aBlur and aWarpSharp2: the three blurs of MarcFD's aWarpSharp.
+  - new "wmode" parameter of aWarp and aWarpSharp2: 1 is MarcFD's warp.
+  - the "original" parameter of aWarpSharp works with every planar YUV format and
+    is now the default. It's the aWarpSharp2 path with the new things above.
+  The existing parameters and the asm code are unchanged. 8 to 16 bits with
+  mode=0, wmode=0, type=0..1 still use the asm code. The new features and float use
+  C code (also multi-threaded by the same thread pool).
 
 Syntax:
   aWarpSharp(float "depth", int "blurlevel", float "thresh", int "cm", int "bm", bool "show", bool"original",
@@ -33,16 +46,16 @@ Syntax:
   aWarpSharp2(int "thresh", int "blur", int "type", int "depth", int "chroma", int "depthC", string "cplace",
   int "blurV", int "depthV", int "depthVC", int "blurC", int "blurVC", int "threshC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel")
+  int "prefetch", int "ThreadLevel", int "mode", int "wmode")
   aSobel(int "thresh", int "chroma", int "threshC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel")
+  int "prefetch", int "ThreadLevel", int "mode")
   aBlur(int "blur", int "type", int "chroma",int "blurV", int "blurC", int "blurVC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
   int "prefetch", int "ThreadLevel")
   aWarp(edge_mask_clip, int "depth", int "chroma", int "depthC", string "cplace", int "depthV", int "depthVC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel")
+  int "prefetch", int "ThreadLevel", int "wmode")
   aWarp4(edge_mask_clip, int "depth", int "chroma", int "depthC", string "cplace", int "depthV", int "depthVC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
   int "prefetch", int "ThreadLevel")
@@ -62,7 +75,7 @@ Syntax:
     Saturation limit for edge detection. Reduce for less aggressive sharpening.
   threshC: default thresh. Set the limit for edge detection on chroma planes.
 
-  blur: 0..100, default 2 for type 0, 3 for type 1
+  blur: 0..100, default 2 for type 0 and 4, 3 for type 1, 6 for type 2 and 3
     Number of blur passes over edge mask. Less passes increase sharpening effect,
     but can produce major artifacts with high depth and thresh. You can use values
     higher than 100, but probably won't see any difference.
@@ -72,11 +85,31 @@ Syntax:
   blurVC: Default blurC. If blurVC is different from blurC, horizontal process will be
     done only on blurC passes, and vertical process will be done only on blurVC passes.
 
-  type: 0..1, default 0 for aWarpSharp2, 1 for aBlur
+  type: 0..4, default 0 for aWarpSharp2, 1 for aBlur
     Type of blur:
       0 - radius 6 blur
       1 - radius 2 blur, requires around 8x more passes than type 0 for the same
           effect (will be just 2.5x slower), but produce better quality
+      2 - MarcFD's HQ blur (original aWarpSharp bm=0), 5x5 binomial filter
+      3 - MarcFD's fast blur, 3 passes (original aWarpSharp bm=1)
+      4 - MarcFD's fast blur, 1 pass (original aWarpSharp bm=2)
+    Types 2 to 4 are the blurs of the original aWarpSharp, whose blurlevel is "blur" here
+    (blurlevel*3 for types 2 and 3). The horizontal and vertical pass are done together,
+    so blurV must be equal to blur and blurVC to blurC. With blur=6 for types 2 and 3 and
+    blur=2 for type 4, the result is the blur of aWarpSharp(blurlevel=2).
+
+  mode: 0..1, default 0 (aSobel and aWarpSharp2)
+    Edge mask:
+      0 - SEt's edge mask
+      1 - MarcFD's edge mask (original aWarpSharp)
+
+  wmode: 0..1, default 0 (aWarp and aWarpSharp2)
+    Warp:
+      0 - SEt's warp
+      1 - MarcFD's warp (original aWarpSharp). depth stays in the aWarpSharp2 scale:
+          depth=16 is the strength of aWarpSharp(depth=16, blurlevel=2).
+    Example, same as aWarpSharp(depth=16, blurlevel=2, bm=0) with the original thresh:
+      aWarpSharp2(thresh=128, blur=6, type=2, depth=16, mode=1, wmode=1)
 
   depth: -128..127, default 16 for aWarpSharp2, 3 for aWarp and aWarp4
     Strength of the final warping. Negative values result in warping in opposite
@@ -105,7 +138,13 @@ Syntax:
   cplace: "MPEG1" (default) or "MPEG2". Indicates the chroma sample location
     for chroma modes 4 and 6 in YV12 and YV16 colorspaces.
 
-  original: Default false. To match the old behavior, YV12 8 bits only, no asm optimisation.
+  original: Default true. aWarpSharp is run as aWarpSharp2 with MarcFD's edge mask, blur and
+    warp (mode=1, type=2..4 following bm, wmode=1). Works with every planar YUV
+    format, 8 to 16 bits and 32 bits float, no separate algorithm any more. If false, the
+    aWarpSharp2 algorithm is used with the old parameters conversion (see below).
+    The parameters not available in aWarpSharp (blurV, depthV, threshC, ...) are derived
+    from the others. For a 4:2:0 clip the result of 8 bits is the same as the old
+    original=true (YV12 only) one.
 
    threads -
       Controls how many threads will be used for processing. If set to 0, threads will
@@ -176,5 +215,9 @@ Original aWarpSharp compatibility:
   This version is able to do the conversion automatically when called as aWarpSharp,
   but errors in case of out of bounds values will be displayed in new terms.
 
+
+Float: 32 bits float planes are supported by all the functions. thresh and threshC keep the
+scale of 8 bits (float threshold = thresh/255, luma range 0.0..1.0), the neutral value
+written by chroma=0 is 0.0 (AviSynth+ convention for float chroma).
 
 Copyright (C) 2003 MarcFD, 2012 Skakov Pavel, 2015 _08, Firesledge, 2016 pinterf

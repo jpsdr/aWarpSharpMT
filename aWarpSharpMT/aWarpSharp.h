@@ -16,8 +16,9 @@
 
 #include "./avisynth.h"
 #include "./ThreadPoolInterface.h"
+#include "./aWarpSharp_ext.h"
 
-#define AWARPSHARP_VERSION "aWarpSharpMT 2.2.1 JPSDR"
+#define AWARPSHARP_VERSION "aWarpSharpMT 2.3.0 JPSDR"
 
 typedef struct _MT_Data_Info_WarpSharp
 {
@@ -50,6 +51,10 @@ typedef struct _MT_Data_Info_WarpSharp
 	bool processH,processV,cprocessH,cprocessV;
 	int SubW_U,SubH_U;
 
+	// Used by the aWarpSharp_ext engine (f_process=200): band of rows to process
+	void *ext_task;
+	int32_t ext_y0,ext_y1;
+
 } MT_Data_Info_WarpSharp;
 
 
@@ -59,6 +64,7 @@ public:
 	aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_type, int _depth, int _chroma, int _depthC, 
 		bool _cplace_mpeg2_flag, int _blur_levelV, int _depthV, int _depthVC, int _blur_levelC, int _blur_levelVC,
 		int _threshC,bool _original, int _original_depth, bool _original_show, int _original_bm,
+		int _mode,int _wmode,
 		uint8_t _threads,bool _sleep, bool negativePrefetch, bool _avsp, IScriptEnvironment *env);
 	virtual ~aWarpSharp();
 
@@ -81,6 +87,13 @@ private:
 	uint8_t pixelsize; // AVS16
 	uint8_t bits_per_pixel;
 
+
+	// aWarpSharp_ext engine (32 bits float, mode, wmode, type 2..4, original)
+	int mode,wmode;
+	bool use_ext;
+	awx::Engine *ext_engine;
+	PVideoFrame GetFrame_Ext(int n, IScriptEnvironment *env);
+
 	Public_MT_Data_Thread MT_Thread[MAX_MT_THREADS];
 	MT_Data_Info_WarpSharp MT_Data[MAX_MT_THREADS];
 	uint8_t threads,threads_number;
@@ -96,7 +109,7 @@ private:
 class aSobel : public GenericVideoFilter
 {
 public:
-  aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+  aSobel(PClip _child, int _thresh, int _chroma, int _threshC,int _mode,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	  bool _avsp, IScriptEnvironment *env);
   virtual ~aSobel();
 
@@ -110,6 +123,13 @@ private:
   bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;
   uint8_t pixelsize; // AVS16
   uint8_t bits_per_pixel;
+
+
+	// aWarpSharp_ext engine (32 bits float, mode, wmode, type 2..4, original)
+	int mode,wmode;
+	bool use_ext;
+	awx::Engine *ext_engine;
+	PVideoFrame GetFrame_Ext(int n, IScriptEnvironment *env);
 
 	Public_MT_Data_Thread MT_Thread[MAX_MT_THREADS];
 	MT_Data_Info_WarpSharp MT_Data[MAX_MT_THREADS];
@@ -144,6 +164,13 @@ private:
   uint8_t pixelsize; // AVS16
   uint8_t bits_per_pixel;
 
+
+	// aWarpSharp_ext engine (32 bits float, mode, wmode, type 2..4, original)
+	int mode,wmode;
+	bool use_ext;
+	awx::Engine *ext_engine;
+	PVideoFrame GetFrame_Ext(int n, IScriptEnvironment *env);
+
 	Public_MT_Data_Thread MT_Thread[MAX_MT_THREADS];
 	MT_Data_Info_WarpSharp MT_Data[MAX_MT_THREADS];
 	uint8_t threads,threads_number;
@@ -160,7 +187,7 @@ class aWarp : public GenericVideoFilter
 {
 public:
   aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, bool _cplace_mpeg2_flag,
-	  int _depthV, int _depthVC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+	  int _depthV, int _depthVC,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	  bool _avsp, IScriptEnvironment *env);
   virtual ~aWarp();
 
@@ -177,6 +204,13 @@ private:
   bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;
   uint8_t pixelsize; // AVS16
   uint8_t bits_per_pixel;
+
+
+	// aWarpSharp_ext engine (32 bits float, mode, wmode, type 2..4, original)
+	int mode,wmode;
+	bool use_ext;
+	awx::Engine *ext_engine;
+	PVideoFrame GetFrame_Ext(int n, IScriptEnvironment *env);
 
 	Public_MT_Data_Thread MT_Thread[MAX_MT_THREADS];
 	MT_Data_Info_WarpSharp MT_Data[MAX_MT_THREADS];
@@ -211,6 +245,13 @@ private:
   bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;
   uint8_t pixelsize; // AVS16
   uint8_t bits_per_pixel;
+
+
+	// aWarpSharp_ext engine (32 bits float, mode, wmode, type 2..4, original)
+	int mode,wmode;
+	bool use_ext;
+	awx::Engine *ext_engine;
+	PVideoFrame GetFrame_Ext(int n, IScriptEnvironment *env);
 
 	Public_MT_Data_Thread MT_Thread[MAX_MT_THREADS];
 	MT_Data_Info_WarpSharp MT_Data[MAX_MT_THREADS];
