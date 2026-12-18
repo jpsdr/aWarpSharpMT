@@ -29,14 +29,14 @@ aWarpSharp package 2016.06.23 - a WarpSharpening filter for Avisynth+ and AviSyn
 
   Version 2.3.0 (ported from Selur's aWarpSharpMT rewrite, without changing the asm code):
   - 32 bits float input in all the functions.
-  - new "mode" parameter of aSobel and aWarpSharp2: 0 is SEt's edge mask (same as before),
+  - new "mask" parameter of aSobel and aWarpSharp2: 0 is SEt's edge mask (same as before),
     1 is MarcFD's edge mask.
   - new "type" 2, 3 and 4 of aBlur and aWarpSharp2: the three blurs of MarcFD's aWarpSharp.
   - new "wmode" parameter of aWarp and aWarpSharp2: 1 is MarcFD's warp.
   - the "original" parameter of aWarpSharp works with every planar YUV format and
     is now the default. It's the aWarpSharp2 path with the new things above.
   The existing parameters and the asm code are unchanged. 8 to 16 bits with
-  mode=0, wmode=0, type=0..1 still use the asm code. The new features and float use
+  mask=0, wmode=0, type=0..1 still use the asm code. The new features and float use
   C code (also multi-threaded by the same thread pool).
 
 Syntax:
@@ -46,10 +46,10 @@ Syntax:
   aWarpSharp2(int "thresh", int "blur", int "type", int "depth", int "chroma", int "depthC", string "cplace",
   int "blurV", int "depthV", int "depthVC", int "blurC", int "blurVC", int "threshC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel", int "mode", int "wmode")
+  int "prefetch", int "ThreadLevel", int "mask", int "wmode")
   aSobel(int "thresh", int "chroma", int "threshC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel", int "mode")
+  int "prefetch", int "ThreadLevel", int "mask")
   aBlur(int "blur", int "type", int "chroma",int "blurV", int "blurC", int "blurVC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
   int "prefetch", int "ThreadLevel")
@@ -98,7 +98,7 @@ Syntax:
     so blurV must be equal to blur and blurVC to blurC. With blur=6 for types 2 and 3 and
     blur=2 for type 4, the result is the blur of aWarpSharp(blurlevel=2).
 
-  mode: 0..1, default 0 (aSobel and aWarpSharp2)
+  mask: 0..1, default 0 (aSobel and aWarpSharp2)
     Edge mask:
       0 - SEt's edge mask
       1 - MarcFD's edge mask (original aWarpSharp)
@@ -109,7 +109,7 @@ Syntax:
       1 - MarcFD's warp (original aWarpSharp). depth stays in the aWarpSharp2 scale:
           depth=16 is the strength of aWarpSharp(depth=16, blurlevel=2).
     Example, same as aWarpSharp(depth=16, blurlevel=2, bm=0) with the original thresh:
-      aWarpSharp2(thresh=128, blur=6, type=2, depth=16, mode=1, wmode=1)
+      aWarpSharp2(thresh=128, blur=6, type=2, depth=16, mask=1, wmode=1)
 
   depth: -128..127, default 16 for aWarpSharp2, 3 for aWarp and aWarp4
     Strength of the final warping. Negative values result in warping in opposite
@@ -139,7 +139,7 @@ Syntax:
     for chroma modes 4 and 6 in YV12 and YV16 colorspaces.
 
   original: Default true. aWarpSharp is run as aWarpSharp2 with MarcFD's edge mask, blur and
-    warp (mode=1, type=2..4 following bm, wmode=1). Works with every planar YUV
+    warp (mask=1, type=2..4 following bm, wmode=1). Works with every planar YUV
     format, 8 to 16 bits and 32 bits float, no separate algorithm any more. If false, the
     aWarpSharp2 algorithm is used with the old parameters conversion (see below).
     The parameters not available in aWarpSharp (blurV, depthV, threshC, ...) are derived
