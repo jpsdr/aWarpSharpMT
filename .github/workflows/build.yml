@@ -1,0 +1,64 @@
+name: Build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch supersedes the running build.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows ${{ matrix.platform }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # "platform" is the platform of aWarpSharpMT.sln, "arch" is the name used for the package.
+        include:
+          - { platform: x64,   arch: x64 }
+          - { platform: Win32, arch: x86 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Disable SAFESEH for Win32
+        if: matrix.platform == 'Win32'
+        shell: pwsh
+        run: |
+          $vcxproj = "aWarpSharpMT/aWarpSharpMT.vcxproj"
+          (Get-Content $vcxproj) -replace '<Link>', '<Link><ImageHasSafeExceptionHandlers>false</ImageHasSafeExceptionHandlers>' | Set-Content $vcxproj
+
+      # The solution of the project (MASM for the asm files, MSVC for the C++), nothing else is needed.
+      - name: Build aWarpSharpMT.sln
+        shell: pwsh
+        run: >
+          msbuild aWarpSharpMT.sln /m /nologo
+          /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+          /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Recurse -Filter aWarpSharpMT.dll |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $dll) { throw "aWarpSharpMT.dll not found" }
+          Write-Host "Built: $($dll.FullName)"
+          $version = (Select-String -Path aWarpSharpMT/aWarpSharp.h -Pattern 'AWARPSHARP_VERSION\s+"aWarpSharpMT ([0-9.]+)').Matches[0].Groups[1].Value
+          $name = "aWarpSharpMT-$version-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item $dll.FullName $name
+          Copy-Item aWarpSharp.txt, README.md, COPYING.txt $name
+          Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
+          "PACKAGE=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aWarpSharpMT-${{ matrix.arch }}
+          path: ${{ env.PACKAGE }}
