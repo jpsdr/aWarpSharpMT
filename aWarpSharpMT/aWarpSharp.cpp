@@ -2981,6 +2981,86 @@ static void Sobel_32(const unsigned char *psrc,unsigned char *pdst,const int32_t
 // FLOAT_TEST_END
 
 
+// ***************************************
+// MarcFD's edge mask (aSobel mask=1)
+// ***************************************
+
+// SOBELORIG_TEST_BEGIN
+static AVS_FORCEINLINE int32_t avg_n(const int32_t a,const int32_t b) { return((a+b+1)>>1); }
+static AVS_FORCEINLINE float avg_n(const float a,const float b) { return((a+b)*0.5f); }
+static AVS_FORCEINLINE int32_t absd_n(const int32_t a,const int32_t b) { return(a>b ? a-b:b-a); }
+static AVS_FORCEINLINE float absd_n(const float a,const float b) { return(fabsf(a-b)); }
+
+// The sum of the two gradients wraps around like the PADDB of the original: integer & wrap (2^bits-1),
+// float minus wrap (256/255) once it reaches it.
+static AVS_FORCEINLINE int32_t wrap_n(const int32_t s,const int32_t wrap) { return(s & wrap); }
+static AVS_FORCEINLINE float wrap_n(const float s,const float wrap) { return((s>=wrap) ? (s-wrap):s); }
+
+template<typename N>
+static AVS_FORCEINLINE N Sobel_Orig_Pixel(const N ul,const N uc,const N ur,const N ml,const N mr,const N dl,const N dc,const N dr,
+	const N thresh,const N pmax,const N wrap)
+{
+	const N top=avg_n(ul,ur),bottom=avg_n(dl,dr);
+	const N v=absd_n(avg_n(uc,top),avg_n(dc,bottom));
+	const N h=absd_n(avg_n(ml,avg_n(ul,dl)),avg_n(mr,avg_n(top,bottom)));
+	const N sum=wrap_n(N(h+v),wrap);
+	N e=min(pmax,N(min(pmax,N(sum+sum))+sum));
+
+	e=min(pmax,N(e+absd_n(h,v)));
+	e=min(pmax,N(min(pmax,N(e+e))+e));
+	return(min(e,thresh));
+}
+
+
+// Every column and row, neighbours clamped at the borders. T: sample type, N: type of the computation.
+template<typename T,typename N>
+static void Sobel_Orig_Rows(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t w,const N thresh,const N pmax,const N wrap,const int32_t ymin,const int32_t ymax)
+{
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const T *u=(const T *)(psrc+(ptrdiff_t)max(0,y-1)*src_pitch);
+		const T *m=(const T *)(psrc+(ptrdiff_t)y*src_pitch);
+		const T *d=(const T *)(psrc+(ptrdiff_t)min(src_height-1,y+1)*src_pitch);
+		T *o=(T *)(pdst+(ptrdiff_t)y*dst_pitch);
+
+		for(int32_t x=0; x<w; x++)
+		{
+			const int32_t l=max(0,x-1),r=min(w-1,x+1);
+
+			o[x]=(T)Sobel_Orig_Pixel<N>((N)u[l],(N)u[x],(N)u[r],(N)m[l],(N)m[r],(N)d[l],(N)d[x],(N)d[r],thresh,pmax,wrap);
+		}
+	}
+}
+
+
+static void Sobel_Orig_8_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const int32_t ymin,const int32_t ymax)
+{
+	Sobel_Orig_Rows<uint8_t,int32_t>(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size,thresh,255,255,ymin,ymax);
+}
+
+
+static void Sobel_Orig_16_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const uint8_t bits_per_pixel,const int32_t ymin,
+	const int32_t ymax)
+{
+	const int32_t pmax=(1 << bits_per_pixel)-1;
+
+	Sobel_Orig_Rows<uint16_t,int32_t>(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size >> 1,thresh << (bits_per_pixel-8),pmax,
+		pmax,ymin,ymax);
+}
+
+
+static void Sobel_Orig_32_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const int32_t ymin,const int32_t ymax)
+{
+	Sobel_Orig_Rows<float,float>(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size >> 2,(float)thresh/255.0f,1.0f,256.0f/255.0f,
+		ymin,ymax);
+}
+// SOBELORIG_TEST_END
+
+
 static AVS_FORCEINLINE uint8_t BlurR6_Pixel_8(const uint8_t *psrc,const int32_t x,const int32_t width)
 {
     const int32_t wm1=width-1;
@@ -6628,9 +6708,9 @@ NOT_ORIGINAL:
 }
 
 
-aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,int _mask,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	bool _avsp, IScriptEnvironment *env) :
-    GenericVideoFilter(_child), thresh(_thresh), chroma(_chroma),threshC(_threshC),sleep(_sleep),threads(_threads),avsp(_avsp)
+    GenericVideoFilter(_child), thresh(_thresh), chroma(_chroma),threshC(_threshC),mask(_mask),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
 	grey = vi.IsY();
 	isRGBPfamily = vi.IsPlanarRGB() || vi.IsPlanarRGBA();
@@ -6662,6 +6742,11 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _thr
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aSobel: 'chroma' must be 0..6");
+	}
+	if ((mask<0) || (mask>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aSobel: 'mask' must be 0,1");
 	}
 
 	StaticThreadpoolF=StaticThreadpool;
@@ -6785,6 +6870,46 @@ void aSobel::StaticThreadpool(void *ptr)
 				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
 				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
 			break;
+			// MarcFD's mask
+		case 9 :
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 10 :
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,ptrClass->bits_per_pixel,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 11 :
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 12 :
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 13 :
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 14 :
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
 		default : break;
 	}
 }
@@ -6864,10 +6989,11 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 
 	uint8_t f_proc;
 	const uint8_t offs_16b=(pixelsize==1) ? 0:((pixelsize==2) ? 3:6);
+	const uint8_t offs_orig=pixelsize >> 1; // 0: 8 bits, 1: 16 bits, 2: float
 
   if (chroma<5)
   {
-	  f_proc=1+offs_16b;
+	  f_proc=(mask==0) ? (1+offs_16b):(9+offs_orig);
 
 	  for(uint8_t i=0; i<threads_number; i++)
 		  MT_ThreadGF[i].f_process=f_proc;
@@ -6903,7 +7029,7 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
     CopyPlane(src,dst,PLANAR_V,vi);
     break;
   default :
-	  f_proc=2+offs_16b;
+	  f_proc=(mask==0) ? (2+offs_16b):(12+offs_orig);
 
 	  for(uint8_t i=0; i<threads_number; i++)
 		  MT_ThreadGF[i].f_process=f_proc;
@@ -6921,7 +7047,16 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 
   if (chroma<5)
   {
-	if (pixelsize==1) Sobel_8(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh);
+	if (mask!=0)
+	{
+		if (pixelsize==1) Sobel_Orig_8_MT(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,0,src_height_Y);
+		else
+		{
+			if (pixelsize==2) Sobel_Orig_16_MT(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,bits_per_pixel,0,src_height_Y);
+			else Sobel_Orig_32_MT(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,0,src_height_Y);
+		}
+	}
+	else if (pixelsize==1) Sobel_8(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh);
 	else
 	{
 		if (pixelsize==2) Sobel_16(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,bits_per_pixel);
@@ -6959,7 +7094,28 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
     CopyPlane(src,dst,PLANAR_V,vi);
     break;
   default :
-	  if (pixelsize==1)
+	  if (mask!=0)
+	  {
+		  if (pixelsize==1)
+		  {
+			  Sobel_Orig_8_MT(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,0,src_height_U);
+			  Sobel_Orig_8_MT(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,0,src_height_V);
+		  }
+		  else
+		  {
+			  if (pixelsize==2)
+			  {
+				  Sobel_Orig_16_MT(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,bits_per_pixel,0,src_height_U);
+				  Sobel_Orig_16_MT(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,bits_per_pixel,0,src_height_V);
+			  }
+			  else
+			  {
+				  Sobel_Orig_32_MT(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,0,src_height_U);
+				  Sobel_Orig_32_MT(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,0,src_height_V);
+			  }
+		  }
+	  }
+	  else if (pixelsize==1)
 	  {
 		  Sobel_8(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC);
 		  Sobel_8(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC);
@@ -9031,7 +9187,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  thresh=args[1].AsInt(0x80);
 	  args[3].Defined() ? threshC=args[3].AsInt(-1) : threshC=thresh;
 
-	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,threads_number,sleep,negativePrefetch,avsp,env);
+	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,args[11].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 3 :
@@ -9315,7 +9471,7 @@ AvisynthPluginInit3(IScriptEnvironment* env, const AVS_Linkage* const vectors)
   env->AddFunction("aWarpSharp", "c[depth]f[blurlevel]i[thresh]f[cm]i[bm]i[show]b[original]b" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)1);
   env->AddFunction("aSobel", "c[thresh]i[chroma]i[threshC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)2);
+	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mask]i", Create_aWarpSharp, (void*)2);
   env->AddFunction("aBlur", "c[blur]i[type]i[chroma]i[blurV]i[blurC]i[blurVC]i" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)3);
   env->AddFunction("aWarp", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
