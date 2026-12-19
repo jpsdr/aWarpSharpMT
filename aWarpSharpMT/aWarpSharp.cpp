@@ -3293,11 +3293,6 @@ static void MarcBlur_H6_MT(const unsigned char *psrc,unsigned char *ptmp,const i
 		}
 		for(int32_t x=0; x<w; x++)
 		{
-			N a[6];
-
-			for(int32_t k=0; k<6; k++)
-				a[k]=avg_n((N)s[max(0,x-k-1)],(N)s[min(wm1,x+k+1)]);
-
 			const N a12=avg_n(avg_n((N)s[max(0,x-1)],(N)s[min(wm1,x+1)]),avg_n((N)s[max(0,x-2)],(N)s[min(wm1,x+2)]));
 			const N a34=avg_n(avg_n((N)s[max(0,x-3)],(N)s[min(wm1,x+3)]),avg_n((N)s[max(0,x-4)],(N)s[min(wm1,x+4)]));
 			const N a56=avg_n(avg_n((N)s[max(0,x-5)],(N)s[min(wm1,x+5)]),avg_n((N)s[max(0,x-6)],(N)s[min(wm1,x+6)]));
