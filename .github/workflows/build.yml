@@ -28,6 +28,27 @@ jobs:
       - name: Set up MSBuild
         uses: microsoft/setup-msbuild@v2
 
+      - name: Extract native VS 2010 (v100) compiler and SDK 7.1 from ISO
+        if: matrix.platform == 'Win32'
+        shell: pwsh
+        run: |
+          # Download Windows SDK 7.1 ISO (x86) directly from Microsoft
+          $isoUrl = "https://download.microsoft.com/download/f/1/0/f10113f5-b750-4969-a255-274341ac6bce/GRMSDK_EN_DVD.iso"
+          $isoPath = "$env:TEMP\GRMSDK_EN_DVD.iso"
+          curl.exe -L --fail --retry 3 -o $isoPath $isoUrl
+
+          $mount = Mount-DiskImage -ImagePath $isoPath -PassThru
+          $drive = ($mount | Get-Volume).DriveLetter + ":"
+
+          # Extract MSVC 2010 (v100) compiler, headers, OpenMP libs (vcomp.lib), and Windows 7.1 SDK libraries
+          $sdkDir = "C:\WinSDK71"
+          New-Item -ItemType Directory -Path $sdkDir -Force | Out-Null
+          Get-ChildItem -Path "$drive\Setup" -Recurse -Filter "*x86*.msi" | ForEach-Object {
+            Start-Process msiexec -ArgumentList "/a `"$($_.FullName)`" /qn TARGETDIR=`"$sdkDir`"" -Wait
+          }
+
+          Dismount-DiskImage -ImagePath $isoPath
+
       - name: Disable SAFESEH for Win32
         if: matrix.platform == 'Win32'
         shell: pwsh
@@ -38,10 +59,53 @@ jobs:
       # The solution of the project (MASM for the asm files, MSVC for the C++), nothing else is needed.
       - name: Build aWarpSharpMT.sln
         shell: pwsh
-        run: >
-          msbuild aWarpSharpMT.sln /m /nologo
-          /p:Configuration=Release /p:Platform=${{ matrix.platform }}
-          /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
+        run: |
+          if ("${{ matrix.platform }}" -eq "Win32") {
+            # Ensure all extracted DLLs (mspdb100.dll, etc.) are in VC\bin
+            $vcBin = "C:\WinSDK71\Program Files\Microsoft Visual Studio 10.0\VC\bin"
+            $vcLib = "C:\WinSDK71\Program Files\Microsoft Visual Studio 10.0\VC\lib"
+
+            # Fix LNK1123 (COFF conversion failure on systems with .NET 4.5+) by replacing VS 2010's old cvtres.exe
+            if (Test-Path "$vcBin\cvtres.exe") {
+              Copy-Item "C:\Windows\Microsoft.NET\Framework\v4.0.30319\cvtres.exe" -Destination "$vcBin\cvtres.exe" -Force
+            }
+
+            Get-ChildItem -Path "C:\WinSDK71" -Recurse -Include "mspdb*.dll","mspdbsrv.exe","msobj100.dll","msvcr100.dll","msvcp100.dll" |
+              Where-Object { $_.DirectoryName -ne $vcBin } |
+              Copy-Item -Destination $vcBin -Force
+
+            # Generate vcomp.lib (exporting VCOMP100.DLL symbols) since Windows SDK 7.1 omits OpenMP import libs
+            if (-not (Test-Path "$vcLib\vcomp.lib")) {
+              $vcompDll = Get-ChildItem -Path "C:\Windows\SysWOW64","C:\Windows\System32","C:\Program Files*" -Filter "vcomp140.dll" -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'x86|SysWOW64' } | Select-Object -First 1
+              $exports = & "$vcBin\dumpbin.exe" /EXPORTS $vcompDll.FullName | Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+([_a-zA-Z0-9@$?]+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+              @("LIBRARY VCOMP100.DLL", "EXPORTS") + $exports | Out-File -FilePath "$env:TEMP\vcomp.def" -Encoding ascii
+              & "$vcBin\lib.exe" /DEF:"$env:TEMP\vcomp.def" /OUT:"$vcLib\vcomp.lib" /MACHINE:X86 | Out-Null
+            }
+
+            # Create Directory.Build.targets to bypass SDK 10 checks and use VS 2010 compatible compiler/linker flags
+            @"
+          <Project>
+            <Target Name="_CheckWindowsSDKInstalled" />
+            <PropertyGroup>
+              <UseStructuredOutput>false</UseStructuredOutput>
+              <GenerateManifest>false</GenerateManifest>
+              <ExecutablePath>C:\WinSDK71\Program Files\Microsoft Visual Studio 10.0\VC\bin;C:\WinSDK71\Program Files\Microsoft SDKs\Windows\v7.1\Bin;`$(ExecutablePath)</ExecutablePath>
+              <IncludePath>C:\WinSDK71\Program Files\Microsoft Visual Studio 10.0\VC\include;C:\WinSDK71\Program Files\Microsoft SDKs\Windows\v7.1\Include</IncludePath>
+              <LibraryPath>C:\WinSDK71\Program Files\Microsoft Visual Studio 10.0\VC\lib;C:\WinSDK71\Program Files\Microsoft SDKs\Windows\v7.1\Lib</LibraryPath>
+            </PropertyGroup>
+            <ItemDefinitionGroup>
+              <Link>
+                <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+              </Link>
+            </ItemDefinitionGroup>
+          </Project>
+          "@ | Out-File -FilePath Directory.Build.targets -Encoding utf8
+          }
+
+          msbuild aWarpSharpMT.sln /m /nologo `
+            /p:Configuration=Release /p:Platform=${{ matrix.platform }} `
+            /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 
       - name: Package
         shell: pwsh
