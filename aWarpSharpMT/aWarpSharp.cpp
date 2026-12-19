@@ -2926,6 +2926,61 @@ static void Sobel_16_MT(const unsigned char *psrc,unsigned char *pdst,const int3
 }
 
 
+// ***************************************
+// 32 bits float (C code)
+// ***************************************
+
+// FLOAT_TEST_BEGIN
+static AVS_FORCEINLINE float avg_32(const float a,const float b) { return((a+b)*0.5f); }
+static AVS_FORCEINLINE float absd_32(const float a,const float b) { return(fabsf(a-b)); }
+
+// Same steps as the SSE2 code (saturating adds), 1.0f is the maximum.
+static AVS_FORCEINLINE float Sobel_Pixel_32(const float *u,const float *m,const float *d,const int32_t x,const float thresh)
+{
+	const float v=absd_32(avg_32(u[x],avg_32(u[x-1],u[x+1])),avg_32(d[x],avg_32(d[x-1],d[x+1])));
+	const float h=absd_32(avg_32(m[x-1],avg_32(d[x-1],u[x-1])),avg_32(m[x+1],avg_32(d[x+1],u[x+1])));
+	float a=min(v+h,1.0f);
+
+	a=min(a+max(h,v),1.0f);
+	a=min(min(a+a,1.0f)+a,1.0f);
+	a=min(a+a,1.0f);
+	return(min(a,thresh));
+}
+
+
+static void Sobel_32_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=dst_row_size >> 2;
+	const float thr=(float)thresh/255.0f;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const float *m=(const float *)(psrc+(ptrdiff_t)y*src_pitch);
+		const float *u=(const float *)(psrc+(ptrdiff_t)max(0,y-1)*src_pitch);
+		const float *d=(const float *)(psrc+(ptrdiff_t)min(src_height-1,y+1)*src_pitch);
+		float *o=(float *)(pdst+(ptrdiff_t)y*dst_pitch);
+
+		if (w<3)
+		{
+			for(int32_t x=0; x<w; x++) o[x]=m[x];
+			continue;
+		}
+		for(int32_t x=1; x<w-1; x++) o[x]=Sobel_Pixel_32(u,m,d,x,thr);
+		o[0]=o[1];
+		o[w-1]=o[w-2];
+	}
+}
+
+
+static void Sobel_32(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh)
+{
+	Sobel_32_MT(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size,thresh,0,src_height);
+}
+// FLOAT_TEST_END
+
+
 static AVS_FORCEINLINE uint8_t BlurR6_Pixel_8(const uint8_t *psrc,const int32_t x,const int32_t width)
 {
     const int32_t wm1=width-1;
@@ -4893,6 +4948,23 @@ static void SetPlane_16(PVideoFrame &dst, int plane,const uint16_t value, const 
 }
 
 
+static void SetPlane_32(PVideoFrame &dst,const int plane,const float value,const VideoInfo &dst_vi)
+{
+  const int dst_pitch = dst->GetPitch(plane);
+  unsigned char *pdst = dst->GetWritePtr(plane);
+  const int width = dst->GetRowSize(plane) >> 2;
+  int height = dst->GetHeight(plane);
+
+    for (; height--; pdst += dst_pitch)
+	{
+		float *p=(float *)pdst;
+
+		for(int i=0; i<width; i++)
+			*p++=value;
+	}
+}
+
+
 static void CopyPlane(PVideoFrame &src, PVideoFrame &dst, int plane, const VideoInfo &dst_vi)
 {
   const int src_pitch = src->GetPitch(plane);
@@ -6571,11 +6643,6 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _thr
 
     if (grey) chroma = 1;
 
-	if (pixelsize>2)
-	{
-		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aSobel: Only 8 -> 16 bits supported");
-	}
 	if (!(vi.IsYUV() && vi.IsPlanar()))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
@@ -6704,6 +6771,20 @@ void aSobel::StaticThreadpool(void *ptr)
 				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max,
 				mt_data_inf->top,mt_data_inf->bottom);
 			break;
+			// 32 bits
+		case 7 :
+			Sobel_32_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 8 :
+			Sobel_32_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_32_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
 		default : break;
 	}
 }
@@ -6782,7 +6863,7 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 	}
 
 	uint8_t f_proc;
-	const uint8_t offs_16b=(pixelsize==1) ? 0:3;
+	const uint8_t offs_16b=(pixelsize==1) ? 0:((pixelsize==2) ? 3:6);
 
   if (chroma<5)
   {
@@ -6804,8 +6885,16 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(dst,PLANAR_U,0.0f,vi);
+			  SetPlane_32(dst,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 : break;
@@ -6833,7 +6922,11 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
   if (chroma<5)
   {
 	if (pixelsize==1) Sobel_8(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh);
-	else Sobel_16(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,bits_per_pixel);
+	else
+	{
+		if (pixelsize==2) Sobel_16(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,bits_per_pixel);
+		else Sobel_32(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh);
+	}
   }
   else
     CopyPlane(src,dst,PLANAR_Y,vi);
@@ -6848,8 +6941,16 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(dst,PLANAR_U,0.0f,vi);
+			  SetPlane_32(dst,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 : break;
@@ -6865,8 +6966,16 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  Sobel_16(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,bits_per_pixel);
-		  Sobel_16(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,bits_per_pixel);
+		  if (pixelsize==2)
+		  {
+			  Sobel_16(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,bits_per_pixel);
+			  Sobel_16(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,bits_per_pixel);
+		  }
+		  else
+		  {
+			  Sobel_32(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC);
+			  Sobel_32(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC);
+		  }
 	  }
     break;
   }
