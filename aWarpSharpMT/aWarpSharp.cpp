@@ -2284,6 +2284,86 @@ static void warp2_u16_MT(const unsigned char *srcp8,const unsigned char *edgep8,
 }
 
 
+// ***************************************
+// SEt's warp, 32 bits float
+// ***************************************
+
+// FWARP_TEST_BEGIN
+// Rows [ymin,ymax) of the float warp. depth and depthV are in the units of aWarpSharp2 (pixels for a mask difference of
+// 1.0 are depth/1.0, the 8 bits code gives diff*depth/256 pixels for a diff in 0..255). SMAGL=2 reads a source four times
+// the size of the mask (aWarp4). The displacement is not fixed point here, only limited like the integer code.
+template<int SMAGL>
+static void warp_32_MT(const unsigned char *srcp8,const unsigned char *edgep8,unsigned char *dstp8,const int32_t src_pitch_,
+	const int32_t edge_pitch_,const int32_t dst_pitch_,const int32_t width,const int32_t height,const int depth,const int depthV,
+	const int32_t ymin,const int32_t ymax)
+{
+	const int32_t src_pitch=src_pitch_/(int32_t)sizeof(float);
+	const int32_t edge_pitch=edge_pitch_/(int32_t)sizeof(float);
+	const int32_t dst_pitch=dst_pitch_/(int32_t)sizeof(float);
+	const float depthHf=(float)depth,depthVf=(float)depthV;
+	const float smag=(float)(1 << SMAGL);
+	const float xmax=(float)((width-1) << SMAGL);
+
+	for (int32_t y=ymin; y<ymax; y++)
+	{
+		const float *ec=(const float *)edgep8+(ptrdiff_t)y*edge_pitch;
+		const float *eu=(const float *)edgep8+(ptrdiff_t)((y>0) ? (y-1):0)*edge_pitch;
+		const float *ed=(const float *)edgep8+(ptrdiff_t)((y<(height-1)) ? (y+1):y)*edge_pitch;
+		const float *srow=(const float *)srcp8+(ptrdiff_t)(y << SMAGL)*src_pitch;
+		float *dst=(float *)dstp8+(ptrdiff_t)y*dst_pitch;
+
+		for (int32_t x=0; x<width; x++)
+		{
+			const float left=ec[(x>0) ? (x-1):0];
+			const float right=ec[(x<(width-1)) ? (x+1):(width-1)];
+			const float hd=(left-right)*depthHf;
+			float vd=(eu[x]-ed[x])*depthVf;
+
+			vd=max(min(vd,(float)(height-1-y)-1.0f/128.0f),-(float)y);
+
+			const float hp=((float)x+hd)*smag;
+			const float vp=vd*smag;
+			int ix;
+			float fx;
+
+			if ((hp>=0.0f) && (hp<xmax))
+			{
+				ix=(int)floor(hp);
+				fx=hp-(float)ix;
+			}
+			else
+			{
+				ix=(hp<0.0f) ? 0:((width-1) << SMAGL);
+				fx=0.0f;
+			}
+
+			const int iv=(int)floor(vp);
+			const float fy=vp-(float)iv;
+			const float *s0=srow+(ptrdiff_t)iv*src_pitch+ix;
+			const float *s1=((height << SMAGL)>1) ? (s0+src_pitch):s0;
+			const float t=(fx!=0.0f) ? (s0[0]+(s0[1]-s0[0])*fx):s0[0];
+			const float b=(fx!=0.0f) ? (s1[0]+(s1[1]-s1[0])*fx):s1[0];
+
+			dst[x]=t+(b-t)*fy;
+		}
+	}
+}
+// FWARP_TEST_END
+
+static void Warp0_32_MT(const unsigned char *srcp8,const unsigned char *edgep8,unsigned char *dstp8,const int32_t src_pitch,
+	const int32_t edge_pitch,const int32_t dst_pitch,const int32_t width,const int32_t height,const int depth,const int depthV,
+	const int32_t ymin,const int32_t ymax)
+{
+	warp_32_MT<0>(srcp8,edgep8,dstp8,src_pitch,edge_pitch,dst_pitch,width,height,depth,depthV,ymin,ymax);
+}
+
+static void Warp0_32(const unsigned char *srcp8,const unsigned char *edgep8,unsigned char *dstp8,const int32_t src_pitch,
+	const int32_t edge_pitch,const int32_t dst_pitch,const int32_t width,const int32_t height,const int depth,const int depthV)
+{
+	warp_32_MT<0>(srcp8,edgep8,dstp8,src_pitch,edge_pitch,dst_pitch,width,height,depth,depthV,0,height);
+}
+
+
 static void Warp0_8(const unsigned char *psrc,const unsigned char *pedg,unsigned char *pdst,const int32_t src_pitch,
 	const int32_t edg_pitch,const int32_t dst_pitch,const int32_t dst_row_size,const int32_t dst_height,int32_t depthH,
 	int32_t depthV)
@@ -5351,6 +5431,135 @@ void GuideChroma_16_MT(const unsigned char *py_,unsigned char *pu_,const int32_t
     }
   }
 
+}
+
+
+// Float version of GuideChroma_16_MT: same sums, scaled instead of rounded (exact divisions by a power of 2).
+// py: luma mask rows, pu: chroma mask rows [ymin,ymax) of the chroma size. dst_width_uv in samples.
+static void GuideChroma_32_MT(const unsigned char *py_,unsigned char *pu_,const int32_t src_pitch_y,const int32_t dst_pitch_uv,
+	const int32_t dst_height_uv,const int32_t dst_width_uv,const int32_t subspl_dst_h_l2,
+	const int32_t subspl_dst_v_l2,bool cplace_mpeg2_flag,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t src_pitch_y2=src_pitch_y >> 2;
+	const int32_t dst_pitch_uv2=dst_pitch_uv >> 2;
+	const float *py=(const float *)py_;
+	float *pu=(float *)pu_;
+
+	// 4:2:0
+	if ((subspl_dst_h_l2==1) && (subspl_dst_v_l2==1))
+	{
+		py+=(ptrdiff_t)src_pitch_y2*2*ymin;
+		pu+=(ptrdiff_t)dst_pitch_uv2*ymin;
+		for (int32_t y=ymin; y<ymax; y++)
+		{
+			const float *pb=py+src_pitch_y2;
+
+			if (cplace_mpeg2_flag)
+			{
+				float c2=py[0]+pb[0];
+
+				for (int32_t x=0; x<dst_width_uv; x++)
+				{
+					const int32_t x_2=x << 1;
+					const float c0=c2;
+					const float c1=py[x_2]+pb[x_2];
+
+					c2=py[x_2+1]+pb[x_2+1];
+					pu[x]=(c0+c1+c1+c2)/8.0f;
+				}
+			}
+			else
+			{
+				for (int32_t x=0; x<dst_width_uv; x++)
+				{
+					const int32_t x_2=x << 1;
+					const float avg1=(py[x_2]+py[x_2+1])*0.5f;
+					const float avg2=(pb[x_2]+pb[x_2+1])*0.5f;
+
+					pu[x]=(avg1+avg2)*0.5f;
+				}
+			}
+			py+=(ptrdiff_t)src_pitch_y2*2;
+			pu+=dst_pitch_uv2;
+		}
+	}
+	// 4:2:2
+	else if ((subspl_dst_h_l2==1) && (subspl_dst_v_l2==0))
+	{
+		py+=(ptrdiff_t)src_pitch_y2*ymin;
+		pu+=(ptrdiff_t)dst_pitch_uv2*ymin;
+		for (int32_t y=ymin; y<ymax; y++)
+		{
+			if (cplace_mpeg2_flag)
+			{
+				float c2=py[0];
+
+				for (int32_t x=0; x<dst_width_uv; x++)
+				{
+					const int32_t x_2=x << 1;
+					const float c0=c2;
+					const float c1=py[x_2];
+
+					c2=py[x_2+1];
+					pu[x]=(c0+c1+c1+c2)/4.0f;
+				}
+			}
+			else
+			{
+				for (int32_t x=0; x<dst_width_uv; x++)
+				{
+					const int32_t x_2=x << 1;
+
+					pu[x]=(py[x_2]+py[x_2+1])*0.5f;
+				}
+			}
+			py+=src_pitch_y2;
+			pu+=dst_pitch_uv2;
+		}
+	}
+	// 4:1:1
+	else if ((subspl_dst_h_l2==2) && (subspl_dst_v_l2==0))
+	{
+		py+=(ptrdiff_t)src_pitch_y2*ymin;
+		pu+=(ptrdiff_t)dst_pitch_uv2*ymin;
+		for (int32_t y=ymin; y<ymax; y++)
+		{
+			if (cplace_mpeg2_flag)
+			{
+				if (dst_width_uv>0)
+					pu[0]=(10.0f*py[0]+3.0f*py[1]+2.0f*py[2]+py[3])/16.0f;
+				for (int32_t x=1; x<dst_width_uv; x++)
+				{
+					const int32_t x_4=x << 2;
+
+					pu[x]=(py[x_4-3]+2.0f*py[x_4-2]+3.0f*py[x_4-1]+4.0f*py[x_4]+3.0f*py[x_4+1]+2.0f*py[x_4+2]+py[x_4+3])/16.0f;
+				}
+			}
+			else
+			{
+				for (int32_t x=0; x<dst_width_uv; x++)
+				{
+					const int32_t x_4=x << 2;
+
+					pu[x]=(py[x_4]+py[x_4+1]+py[x_4+2]+py[x_4+3])/4.0f;
+				}
+			}
+			py+=src_pitch_y2;
+			pu+=dst_pitch_uv2;
+		}
+	}
+	// 4:4:4
+	else if ((subspl_dst_h_l2==0) && (subspl_dst_v_l2==0))
+	{
+		py+=(ptrdiff_t)src_pitch_y2*ymin;
+		pu+=(ptrdiff_t)dst_pitch_uv2*ymin;
+		for (int32_t y=ymin; y<ymax; y++)
+		{
+			memcpy(pu,py,(size_t)dst_width_uv*sizeof(float));
+			pu+=dst_pitch_uv2;
+			py+=src_pitch_y2;
+		}
+	}
 }
 
 
@@ -8911,11 +9120,6 @@ aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, b
 
     if (grey) chroma = 1;
 
-	if (pixelsize>2)
-	{
-		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aWarp: Only 8 -> 16 bits supported");
-	}
 	if (!(vi.IsYUV() && vi.IsPlanar() && vi2.IsYUV() && vi2.IsPlanar()))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
@@ -9117,6 +9321,49 @@ void aWarp::StaticThreadpool(void *ptr)
 				mt_data_inf->row_size_V1 >> 1,mt_data_inf->dst_V_h,ptrClass->depthC,ptrClass->depthVC,ptrClass->bits_per_pixel,
 				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
 			break;
+			// 32 bits float
+		case 17 :
+			Warp0_32_MT((const unsigned char*)mt_data_inf->src_Y1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_Y1,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y1,
+				mt_data_inf->row_size_Y1 >> 2,mt_data_inf->dst_Y_h,ptrClass->depth,ptrClass->depthV,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 18 :
+			Warp0_32_MT((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC,ptrClass->depthVC,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Warp0_32_MT((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_V2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC,ptrClass->depthVC,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 20 :
+			GuideChroma_32_MT((const unsigned char*)mt_data_inf->src_Y2,(unsigned char*)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->src_pitch_U2,mt_data_inf->src_U_h,mt_data_inf->row_size_U2 >> 2,
+				mt_data_inf->SubW_U,mt_data_inf->SubH_U,ptrClass->cplace_mpeg2_flag,
+				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 21 :
+			Warp0_32_MT((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC,ptrClass->depthVC,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Warp0_32_MT((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC,ptrClass->depthVC,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 23 :
+			Warp0_32_MT((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC,ptrClass->depthVC,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Warp0_32_MT((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC,ptrClass->depthVC,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
 		default : break;
 	}
 }
@@ -9222,7 +9469,7 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 	}
 
 	uint8_t f_proc;
-	const uint8_t offs_16b=(pixelsize==1) ? 0:8;
+	const uint8_t offs_16b=(pixelsize==1) ? 0:((pixelsize==2) ? 8:16);
 
   if ((chroma<5) && ((depth!=0) || (depthV!=0)))
   {
@@ -9245,8 +9492,16 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(dst,PLANAR_U,0.0f,vi);
+			  SetPlane_32(dst,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 : break;
@@ -9345,7 +9600,12 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 	  if (pixelsize==1)
 		  Warp0_8(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth,depthV);
 	  else
-		  warp0_u16(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y >> 1,dst_height_Y,depth,depthV,bits_per_pixel);
+	  {
+		  if (pixelsize==2)
+			  warp0_u16(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y >> 1,dst_height_Y,depth,depthV,bits_per_pixel);
+		  else
+			  Warp0_32(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y >> 2,dst_height_Y,depth,depthV);
+	  }
   }
   else
     CopyPlane(src,dst,PLANAR_Y,vi);
@@ -9360,8 +9620,16 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(dst,PLANAR_U,0.0f,vi);
+			  SetPlane_32(dst,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 : break;
@@ -9380,10 +9648,20 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 		  }
 		  else
 		  {
-			  warp0_u16(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U >> 1,dst_height_U,
-				  depthC,depthVC,bits_per_pixel);
-			  warp0_u16(psrc_V,pedg_V,pdst_V,src_pitch_V,edg_pitch_V,dst_pitch_V,dst_row_size_V >> 1,dst_height_V,
-				  depthC,depthVC,bits_per_pixel);
+			  if (pixelsize==2)
+			  {
+				  warp0_u16(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U >> 1,dst_height_U,
+					  depthC,depthVC,bits_per_pixel);
+				  warp0_u16(psrc_V,pedg_V,pdst_V,src_pitch_V,edg_pitch_V,dst_pitch_V,dst_row_size_V >> 1,dst_height_V,
+					  depthC,depthVC,bits_per_pixel);
+			  }
+			  else
+			  {
+				  Warp0_32(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U >> 2,dst_height_U,
+					  depthC,depthVC);
+				  Warp0_32(psrc_V,pedg_V,pdst_V,src_pitch_V,edg_pitch_V,dst_pitch_V,dst_row_size_V >> 2,dst_height_V,
+					  depthC,depthVC);
+			  }
 		  }
 	  }
 	  else
@@ -9400,9 +9678,21 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
     {
       if (edg->IsWritable())
 	  {
-		  const bool TestC = (pixelsize==1) ? GuideChroma_8(pedg_Y,dpedg_U,edg_pitch_Y,edg_pitch_U,edg_height_UV,edg_width_UV,SubW_U,
-			  SubH_U,cplace_mpeg2_flag):GuideChroma_16(pedg_Y,dpedg_U,edg_pitch_Y,edg_pitch_U,edg_height_UV,edg_width_UV >> 1,SubW_U,
+		  bool TestC;
+
+		  if (pixelsize==1) TestC=GuideChroma_8(pedg_Y,dpedg_U,edg_pitch_Y,edg_pitch_U,edg_height_UV,edg_width_UV,SubW_U,
 			  SubH_U,cplace_mpeg2_flag);
+		  else
+		  {
+			  if (pixelsize==2) TestC=GuideChroma_16(pedg_Y,dpedg_U,edg_pitch_Y,edg_pitch_U,edg_height_UV,edg_width_UV >> 1,SubW_U,
+				  SubH_U,cplace_mpeg2_flag);
+			  else
+			  {
+				  TestC=GuideChroma_Test(SubW_U,SubH_U);
+				  if (TestC) GuideChroma_32_MT(pedg_Y,dpedg_U,edg_pitch_Y,edg_pitch_U,edg_height_UV,edg_width_UV >> 2,SubW_U,
+					  SubH_U,cplace_mpeg2_flag,0,edg_height_UV);
+			  }
+		  }
 
 		  if (!TestC) env->ThrowError("aWarp: Unsuported colorspace");
 	  }
@@ -9415,9 +9705,21 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 		const int32_t tmp_height_UV = tmp->GetHeight(PLANAR_U);
 		const int32_t tmp_width_UV = tmp->GetRowSize(PLANAR_U);
 
-		const bool TestC = (pixelsize==1) ? GuideChroma_8(pedg_Y,dptmp_U,edg_pitch_Y,tmp_pitch_U,tmp_height_UV,tmp_width_UV,SubW_U,
-			SubH_U,cplace_mpeg2_flag):GuideChroma_16(pedg_Y,dptmp_U,edg_pitch_Y,tmp_pitch_U,tmp_height_UV,tmp_width_UV >> 1,SubW_U,
+		bool TestC;
+
+		if (pixelsize==1) TestC=GuideChroma_8(pedg_Y,dptmp_U,edg_pitch_Y,tmp_pitch_U,tmp_height_UV,tmp_width_UV,SubW_U,
 			SubH_U,cplace_mpeg2_flag);
+		else
+		{
+			if (pixelsize==2) TestC=GuideChroma_16(pedg_Y,dptmp_U,edg_pitch_Y,tmp_pitch_U,tmp_height_UV,tmp_width_UV >> 1,SubW_U,
+				SubH_U,cplace_mpeg2_flag);
+			else
+			{
+				TestC=GuideChroma_Test(SubW_U,SubH_U);
+				if (TestC) GuideChroma_32_MT(pedg_Y,dptmp_U,edg_pitch_Y,tmp_pitch_U,tmp_height_UV,tmp_width_UV >> 2,SubW_U,
+					SubH_U,cplace_mpeg2_flag,0,tmp_height_UV);
+			}
+		}
 
 		if (!TestC) env->ThrowError("aWarp: Unsuported colorspace");
 
@@ -9431,10 +9733,20 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  warp0_u16(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U >> 1,dst_height_U,
-			  depthC,depthVC,bits_per_pixel);
-		  warp0_u16(psrc_V,pedg_U,pdst_V,src_pitch_V,edg_pitch_U,dst_pitch_V,dst_row_size_V >> 1,dst_height_V,
-			  depthC,depthVC,bits_per_pixel);
+		  if (pixelsize==2)
+		  {
+			  warp0_u16(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U >> 1,dst_height_U,
+				  depthC,depthVC,bits_per_pixel);
+			  warp0_u16(psrc_V,pedg_U,pdst_V,src_pitch_V,edg_pitch_U,dst_pitch_V,dst_row_size_V >> 1,dst_height_V,
+				  depthC,depthVC,bits_per_pixel);
+		  }
+		  else
+		  {
+			  Warp0_32(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U >> 2,dst_height_U,
+				  depthC,depthVC);
+			  Warp0_32(psrc_V,pedg_U,pdst_V,src_pitch_V,edg_pitch_U,dst_pitch_V,dst_row_size_V >> 2,dst_height_V,
+				  depthC,depthVC);
+		  }
 	  }
     }
     else
@@ -9446,10 +9758,20 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 		}
 		else
 		{
-			warp0_u16(psrc_U,pedg_Y,pdst_U,src_pitch_U,edg_pitch_Y,dst_pitch_U,dst_row_size_U >> 1,dst_height_U,
+			if (pixelsize==2)
+			{
+				warp0_u16(psrc_U,pedg_Y,pdst_U,src_pitch_U,edg_pitch_Y,dst_pitch_U,dst_row_size_U >> 1,dst_height_U,
 				depthC,depthVC,bits_per_pixel);
-			warp0_u16(psrc_V,pedg_Y,pdst_V,src_pitch_V,edg_pitch_Y,dst_pitch_V,dst_row_size_V >> 1,dst_height_V,
+				warp0_u16(psrc_V,pedg_Y,pdst_V,src_pitch_V,edg_pitch_Y,dst_pitch_V,dst_row_size_V >> 1,dst_height_V,
 				depthC,depthVC,bits_per_pixel);
+			}
+			else
+			{
+				Warp0_32(psrc_U,pedg_Y,pdst_U,src_pitch_U,edg_pitch_Y,dst_pitch_U,dst_row_size_U >> 2,dst_height_U,
+				depthC,depthVC);
+				Warp0_32(psrc_V,pedg_Y,pdst_V,src_pitch_V,edg_pitch_Y,dst_pitch_V,dst_row_size_V >> 2,dst_height_V,
+				depthC,depthVC);
+			}
 		}
     }
 	   }
