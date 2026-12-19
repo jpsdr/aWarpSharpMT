@@ -96,7 +96,7 @@ private:
 class aSobel : public GenericVideoFilter
 {
 public:
-  aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+  aSobel(PClip _child, int _thresh, int _chroma, int _threshC,int _mask,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	  bool _avsp, IScriptEnvironment *env);
   virtual ~aSobel();
 
@@ -105,6 +105,7 @@ public:
 
 private:
   int thresh,threshC;
+  int mask; // 0: SEt mask, 1: MarcFD mask
   int chroma;
 
   bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;

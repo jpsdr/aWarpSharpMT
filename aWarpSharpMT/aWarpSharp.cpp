@@ -2926,6 +2926,533 @@ static void Sobel_16_MT(const unsigned char *psrc,unsigned char *pdst,const int3
 }
 
 
+// ***************************************
+// 32 bits float (C code)
+// ***************************************
+
+// FLOAT_TEST_BEGIN
+static AVS_FORCEINLINE float avg_32(const float a,const float b) { return((a+b)*0.5f); }
+static AVS_FORCEINLINE float absd_32(const float a,const float b) { return(fabsf(a-b)); }
+
+// Same steps as the SSE2 code (saturating adds), 1.0f is the maximum.
+static AVS_FORCEINLINE float Sobel_Pixel_32(const float *u,const float *m,const float *d,const int32_t x,const float thresh)
+{
+	const float v=absd_32(avg_32(u[x],avg_32(u[x-1],u[x+1])),avg_32(d[x],avg_32(d[x-1],d[x+1])));
+	const float h=absd_32(avg_32(m[x-1],avg_32(d[x-1],u[x-1])),avg_32(m[x+1],avg_32(d[x+1],u[x+1])));
+	float a=min(v+h,1.0f);
+
+	a=min(a+max(h,v),1.0f);
+	a=min(min(a+a,1.0f)+a,1.0f);
+	a=min(a+a,1.0f);
+	return(min(a,thresh));
+}
+
+
+static void Sobel_32_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=dst_row_size >> 2;
+	const float thr=(float)thresh/255.0f;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const float *m=(const float *)(psrc+(ptrdiff_t)y*src_pitch);
+		const float *u=(const float *)(psrc+(ptrdiff_t)max(0,y-1)*src_pitch);
+		const float *d=(const float *)(psrc+(ptrdiff_t)min(src_height-1,y+1)*src_pitch);
+		float *o=(float *)(pdst+(ptrdiff_t)y*dst_pitch);
+
+		if (w<3)
+		{
+			for(int32_t x=0; x<w; x++) o[x]=m[x];
+			continue;
+		}
+		for(int32_t x=1; x<w-1; x++) o[x]=Sobel_Pixel_32(u,m,d,x,thr);
+		o[0]=o[1];
+		o[w-1]=o[w-2];
+	}
+}
+
+
+static void Sobel_32(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh)
+{
+	Sobel_32_MT(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size,thresh,0,src_height);
+}
+// FLOAT_TEST_END
+
+
+// ***************************************
+// MarcFD's edge mask (aSobel mask=1)
+// ***************************************
+
+// SOBELORIG_TEST_BEGIN
+static AVS_FORCEINLINE int32_t avg_n(const int32_t a,const int32_t b) { return((a+b+1)>>1); }
+static AVS_FORCEINLINE float avg_n(const float a,const float b) { return((a+b)*0.5f); }
+static AVS_FORCEINLINE int32_t absd_n(const int32_t a,const int32_t b) { return(a>b ? a-b:b-a); }
+static AVS_FORCEINLINE float absd_n(const float a,const float b) { return(fabsf(a-b)); }
+
+// The sum of the two gradients wraps around like the PADDB of the original: integer & wrap (2^bits-1),
+// float minus wrap (256/255) once it reaches it.
+static AVS_FORCEINLINE int32_t wrap_n(const int32_t s,const int32_t wrap) { return(s & wrap); }
+static AVS_FORCEINLINE float wrap_n(const float s,const float wrap) { return((s>=wrap) ? (s-wrap):s); }
+
+template<typename N>
+static AVS_FORCEINLINE N Sobel_Orig_Pixel(const N ul,const N uc,const N ur,const N ml,const N mr,const N dl,const N dc,const N dr,
+	const N thresh,const N pmax,const N wrap)
+{
+	const N top=avg_n(ul,ur),bottom=avg_n(dl,dr);
+	const N v=absd_n(avg_n(uc,top),avg_n(dc,bottom));
+	const N h=absd_n(avg_n(ml,avg_n(ul,dl)),avg_n(mr,avg_n(top,bottom)));
+	const N sum=wrap_n(N(h+v),wrap);
+	N e=min(pmax,N(min(pmax,N(sum+sum))+sum));
+
+	e=min(pmax,N(e+absd_n(h,v)));
+	e=min(pmax,N(min(pmax,N(e+e))+e));
+	return(min(e,thresh));
+}
+
+
+// Every column and row, neighbours clamped at the borders. T: sample type, N: type of the computation.
+template<typename T,typename N>
+static void Sobel_Orig_Rows(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t w,const N thresh,const N pmax,const N wrap,const int32_t ymin,const int32_t ymax)
+{
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const T *u=(const T *)(psrc+(ptrdiff_t)max(0,y-1)*src_pitch);
+		const T *m=(const T *)(psrc+(ptrdiff_t)y*src_pitch);
+		const T *d=(const T *)(psrc+(ptrdiff_t)min(src_height-1,y+1)*src_pitch);
+		T *o=(T *)(pdst+(ptrdiff_t)y*dst_pitch);
+
+		for(int32_t x=0; x<w; x++)
+		{
+			const int32_t l=max(0,x-1),r=min(w-1,x+1);
+
+			o[x]=(T)Sobel_Orig_Pixel<N>((N)u[l],(N)u[x],(N)u[r],(N)m[l],(N)m[r],(N)d[l],(N)d[x],(N)d[r],thresh,pmax,wrap);
+		}
+	}
+}
+
+
+static void Sobel_Orig_8_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const int32_t ymin,const int32_t ymax)
+{
+	Sobel_Orig_Rows<uint8_t,int32_t>(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size,thresh,255,255,ymin,ymax);
+}
+
+
+static void Sobel_Orig_16_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const uint8_t bits_per_pixel,const int32_t ymin,
+	const int32_t ymax)
+{
+	const int32_t pmax=(1 << bits_per_pixel)-1;
+
+	Sobel_Orig_Rows<uint16_t,int32_t>(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size >> 1,thresh << (bits_per_pixel-8),pmax,
+		pmax,ymin,ymax);
+}
+
+
+static void Sobel_Orig_32_MT(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
+	const int32_t src_height,const int32_t dst_row_size,const int32_t thresh,const int32_t ymin,const int32_t ymax)
+{
+	Sobel_Orig_Rows<float,float>(psrc,pdst,src_pitch,dst_pitch,src_height,dst_row_size >> 2,(float)thresh/255.0f,1.0f,256.0f/255.0f,
+		ymin,ymax);
+}
+// SOBELORIG_TEST_END
+
+
+// ***************************************
+// 32 bits float blur (C code), type 0 (radius 6) and 1 (radius 2)
+// ***************************************
+
+// FBLUR_TEST_BEGIN
+// Radius 6: centre c, pairs at distance 1..6 (p[k], q[k]).
+static AVS_FORCEINLINE float Blur6_32(const float c,const float *p,const float *q)
+{
+	const float a12=avg_32(avg_32(p[0],q[0]),avg_32(p[1],q[1]));
+	const float a34=avg_32(avg_32(p[2],q[2]),avg_32(p[3],q[3]));
+	const float a56=avg_32(avg_32(p[4],q[4]),avg_32(p[5],q[5]));
+	const float a012=avg_32(c,a12);
+	const float a3456=avg_32(a34,a56);
+
+	return(avg_32(a012,avg_32(a012,a3456)));
+}
+
+// Radius 2: centre c, pairs at distance 1 (p1,q1) and 2 (p2,q2).
+static AVS_FORCEINLINE float Blur2_32(const float c,const float p1,const float q1,const float p2,const float q2)
+{
+	const float a=avg_32(avg_32(p2,q2),c);
+
+	return(avg_32(avg_32(a,c),avg_32(p1,q1)));
+}
+
+
+// The first six columns take their six neighbours from the right, the last six from the left (as the SSE2 code
+// for more than 8 bits). In a row of less than 12 columns the neighbours are clamped to the row, and where the
+// index is negative the pair is taken symmetric around the sample.
+static AVS_FORCEINLINE float BlurR6_Pixel_32(const float *psrc,const int32_t x,const int32_t width)
+{
+	float p[6],q[6];
+
+	for(int32_t k=1; k<=6; k++)
+	{
+		const int32_t i=(x>=(width-6)) ? (x-k):((x<6) ? (x+k):-1);
+		int32_t l=i,r=i;
+
+		if (i<0)
+		{
+			l=x-k;
+			r=x+k;
+		}
+		l=max(0,min(l,width-1));
+		r=max(0,min(r,width-1));
+		p[k-1]=psrc[l];
+		q[k-1]=psrc[r];
+	}
+	return(Blur6_32(psrc[x],p,q));
+}
+
+static AVS_FORCEINLINE float BlurR2_Pixel_32(const float *psrc,const int32_t x,const int32_t width)
+{
+	const int32_t wm1=width-1;
+
+	return(Blur2_32(psrc[x],psrc[max(0,x-1)],psrc[min(wm1,x+1)],psrc[max(0,x-2)],psrc[min(wm1,x+2)]));
+}
+
+
+// Horizontal step psrc -> ptmp (a copy if process is false), rows [ymin,ymax).
+static void BlurR6_32_MT_H(unsigned char *const psrc,unsigned char *const ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t src_row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=src_row_size >> 2;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const float *s=(const float *)(psrc+(ptrdiff_t)y*src_pitch);
+		float *d=(float *)(ptmp+(ptrdiff_t)y*tmp_pitch);
+
+		if (process)
+		{
+			for(int32_t x=0; x<w; x++) d[x]=BlurR6_Pixel_32(s,x,w);
+		}
+		else memcpy(d,s,(size_t)src_row_size);
+	}
+}
+
+
+static void BlurR2_32_MT_H(unsigned char *const psrc,unsigned char *const ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t src_row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=src_row_size >> 2;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const float *s=(const float *)(psrc+(ptrdiff_t)y*src_pitch);
+		float *d=(float *)(ptmp+(ptrdiff_t)y*tmp_pitch);
+
+		if (process)
+		{
+			for(int32_t x=0; x<w; x++) d[x]=BlurR2_Pixel_32(s,x,w);
+		}
+		else memcpy(d,s,(size_t)src_row_size);
+	}
+}
+
+
+// Vertical step ptmp -> psrc (a copy if process is false), rows [ymin,ymax). The first six rows take their
+// neighbours from below, the last six from above (as the SSE2 code for more than 8 bits).
+static void BlurR6_32_MT_V(unsigned char *const psrc,unsigned char *const ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t src_row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=src_row_size >> 2;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const float *rp[6],*rq[6];
+		float *d=(float *)(psrc+(ptrdiff_t)y*src_pitch);
+		const float *c=(const float *)(ptmp+(ptrdiff_t)y*tmp_pitch);
+
+		if (!process)
+		{
+			memcpy(d,c,(size_t)src_row_size);
+			continue;
+		}
+		for(int32_t k=1; k<=6; k++)
+		{
+			int32_t above=y-k,below=y+k;
+
+			if (y<6) above=below=y+k;
+			else
+			{
+				if (y>=(src_height-6)) above=below=y-k;
+			}
+			above=max(0,min(above,src_height-1));
+			below=max(0,min(below,src_height-1));
+			rp[k-1]=(const float *)(ptmp+(ptrdiff_t)above*tmp_pitch);
+			rq[k-1]=(const float *)(ptmp+(ptrdiff_t)below*tmp_pitch);
+		}
+		for(int32_t x=0; x<w; x++)
+		{
+			float p[6],q[6];
+
+			for(int32_t k=0; k<6; k++)
+			{
+				p[k]=rp[k][x];
+				q[k]=rq[k][x];
+			}
+			d[x]=Blur6_32(c[x],p,q);
+		}
+	}
+}
+
+
+static void BlurR2_32_MT_V(unsigned char *const psrc,unsigned char *const ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t src_row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=src_row_size >> 2;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		float *d=(float *)(psrc+(ptrdiff_t)y*src_pitch);
+		const float *r2=(const float *)(ptmp+(ptrdiff_t)y*tmp_pitch);
+
+		if (!process)
+		{
+			memcpy(d,r2,(size_t)src_row_size);
+			continue;
+		}
+
+		const int32_t y0=(y>1) ? (y-2):((y>0) ? (y-1):y);
+		const int32_t y1=(y>0) ? (y-1):y;
+		const int32_t y3=(y<(src_height-1)) ? (y+1):y;
+		const int32_t y4=(y<(src_height-2)) ? (y+2):((y<(src_height-1)) ? (y+1):y);
+		const float *r0=(const float *)(ptmp+(ptrdiff_t)y0*tmp_pitch);
+		const float *r1=(const float *)(ptmp+(ptrdiff_t)y1*tmp_pitch);
+		const float *r3=(const float *)(ptmp+(ptrdiff_t)y3*tmp_pitch);
+		const float *r4=(const float *)(ptmp+(ptrdiff_t)y4*tmp_pitch);
+
+		for(int32_t x=0; x<w; x++) d[x]=Blur2_32(r2[x],r1[x],r3[x],r0[x],r4[x]);
+	}
+}
+
+
+// One pass of the whole plane, in the calling thread.
+static void BlurR6_32(unsigned char *const psrc,unsigned char *const ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t src_row_size,const bool processH,const bool processV)
+{
+	BlurR6_32_MT_H(psrc,ptmp,src_pitch,tmp_pitch,src_height,src_row_size,processH,0,src_height);
+	BlurR6_32_MT_V(psrc,ptmp,src_pitch,tmp_pitch,src_height,src_row_size,processV,0,src_height);
+}
+
+
+static void BlurR2_32(unsigned char *const psrc,unsigned char *const ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t src_row_size,const bool processH,const bool processV)
+{
+	BlurR2_32_MT_H(psrc,ptmp,src_pitch,tmp_pitch,src_height,src_row_size,processH,0,src_height);
+	BlurR2_32_MT_V(psrc,ptmp,src_pitch,tmp_pitch,src_height,src_row_size,processV,0,src_height);
+}
+// FBLUR_TEST_END
+
+
+// ***************************************
+// MarcFD's blurs (aBlur type 2..4), 8 to 16 bits and float
+// ***************************************
+
+// MARCBLUR_TEST_BEGIN
+static AVS_FORCEINLINE int32_t div256_n(const int32_t v) { return((v+64)/256); }
+static AVS_FORCEINLINE float div256_n(const float v) { return(v/256.0f); }
+
+// Seven taps of the fast blur: q[0] centre, q[k] the tap at distance k.
+template<typename N>
+static AVS_FORCEINLINE N Marc_Blur7(const N *q)
+{
+	const N outer=avg_n(avg_n(q[6],q[5]),avg_n(q[4],q[3]));
+	const N inner=avg_n(avg_n(q[2],q[1]),q[0]);
+
+	return(avg_n(avg_n(outer,inner),inner));
+}
+
+
+// Type 4 (bm=2 of the original), horizontal step psrc -> ptmp: radius 6, neighbours clamped to the row.
+template<typename T,typename N>
+static void MarcBlur_H6_MT(const unsigned char *psrc,unsigned char *ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=row_size/(int32_t)sizeof(T);
+	const int32_t wm1=w-1;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const T *s=(const T *)(psrc+(ptrdiff_t)y*src_pitch);
+		T *d=(T *)(ptmp+(ptrdiff_t)y*tmp_pitch);
+
+		if (!process)
+		{
+			memcpy(d,s,(size_t)w*sizeof(T));
+			continue;
+		}
+		for(int32_t x=0; x<w; x++)
+		{
+			N a[6];
+
+			for(int32_t k=0; k<6; k++)
+				a[k]=avg_n((N)s[max(0,x-k-1)],(N)s[min(wm1,x+k+1)]);
+
+			const N a12=avg_n(avg_n((N)s[max(0,x-1)],(N)s[min(wm1,x+1)]),avg_n((N)s[max(0,x-2)],(N)s[min(wm1,x+2)]));
+			const N a34=avg_n(avg_n((N)s[max(0,x-3)],(N)s[min(wm1,x+3)]),avg_n((N)s[max(0,x-4)],(N)s[min(wm1,x+4)]));
+			const N a56=avg_n(avg_n((N)s[max(0,x-5)],(N)s[min(wm1,x+5)]),avg_n((N)s[max(0,x-6)],(N)s[min(wm1,x+6)]));
+			const N a012=avg_n((N)s[x],a12);
+			const N a3456=avg_n(a34,a56);
+
+			d[x]=(T)avg_n(a012,avg_n(a012,a3456));
+		}
+	}
+}
+
+
+// Vertical step ptmp -> psrc. The first six rows take the six rows below, the last six the six above (these win
+// in a plane of 7 to 11 rows), the other rows the average of both.
+template<typename T,typename N>
+static void MarcBlur_V7_MT(unsigned char *psrc,const unsigned char *ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=row_size/(int32_t)sizeof(T);
+	const int32_t h=src_height;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		if (!process)
+		{
+			memcpy(psrc+(ptrdiff_t)y*src_pitch,ptmp+(ptrdiff_t)y*tmp_pitch,(size_t)w*sizeof(T));
+			continue;
+		}
+		const int32_t mode=((h>6) && (y>=(h-6))) ? 2:((y<6) ? 0:1);
+		const T *up[7],*dn[7];
+		T *d=(T *)(psrc+(ptrdiff_t)y*src_pitch);
+
+		for(int32_t i=0; i<=6; i++)
+		{
+			up[i]=(const T *)(ptmp+(ptrdiff_t)max(0,min(h-1,y-i))*tmp_pitch);
+			dn[i]=(const T *)(ptmp+(ptrdiff_t)max(0,min(h-1,y+i))*tmp_pitch);
+		}
+		for(int32_t x=0; x<w; x++)
+		{
+			N q[7];
+
+			q[0]=(N)dn[0][x];
+			for(int32_t k=1; k<=6; k++)
+				q[k]=(mode==0) ? (N)dn[k][x]:((mode==2) ? (N)up[k][x]:avg_n((N)up[k][x],(N)dn[k][x]));
+			d[x]=(T)Marc_Blur7<N>(q);
+		}
+	}
+}
+
+
+// Type 3 (bm=1 of the original), horizontal step psrc -> ptmp: neighbours clamped to the row.
+// For all the steps, process=false just copies (the other direction of the passes where only one is done).
+template<typename T,typename N>
+static void MarcBlur_H2_MT(const unsigned char *psrc,unsigned char *ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=row_size/(int32_t)sizeof(T);
+	const int32_t wm1=w-1;
+
+	for(int32_t y=ymin; y<ymax; y++)
+	{
+		const T *s=(const T *)(psrc+(ptrdiff_t)y*src_pitch);
+		T *d=(T *)(ptmp+(ptrdiff_t)y*tmp_pitch);
+
+		if (!process)
+		{
+			memcpy(d,s,(size_t)w*sizeof(T));
+			continue;
+		}
+		for(int32_t x=0; x<w; x++)
+		{
+			const N l1=(N)s[max(0,x-1)],r1=(N)s[min(wm1,x+1)];
+			const N l2=(N)s[max(0,x-2)],r2=(N)s[min(wm1,x+2)];
+
+			d[x]=(T)avg_n(avg_n((N)s[x],avg_n(l1,r1)),avg_n(l2,r2));
+		}
+	}
+}
+
+
+// Vertical step ptmp -> psrc, rows 2 to h-3 only (the others stay as they are, like the original). The row below
+// the centre is the centre again, the row +2 is read as it is.
+template<typename T,typename N>
+static void MarcBlur_V2_MT(unsigned char *psrc,const unsigned char *ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t row_size,const bool process,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t w=row_size/(int32_t)sizeof(T);
+
+	if (!process)
+	{
+		for(int32_t y=ymin; y<ymax; y++)
+			memcpy(psrc+(ptrdiff_t)y*src_pitch,ptmp+(ptrdiff_t)y*tmp_pitch,(size_t)w*sizeof(T));
+		return;
+	}
+	if (src_height<4) return;
+	for(int32_t y=max(2,ymin); y<min(src_height-2,ymax); y++)
+	{
+		const T *a=(const T *)(ptmp+(ptrdiff_t)(y-2)*tmp_pitch);
+		const T *b=(const T *)(ptmp+(ptrdiff_t)(y-1)*tmp_pitch);
+		const T *c=(const T *)(ptmp+(ptrdiff_t)y*tmp_pitch);
+		const T *e=(const T *)(ptmp+(ptrdiff_t)(y+2)*tmp_pitch);
+		T *d=(T *)(psrc+(ptrdiff_t)y*src_pitch);
+
+		for(int32_t x=0; x<w; x++)
+			d[x]=(T)avg_n(avg_n((N)c[x],avg_n((N)b[x],(N)c[x])),avg_n((N)a[x],(N)e[x]));
+	}
+}
+
+
+// Type 2 (bm=0 of the original, HQ), one pass in place, row by row: each row reads the rows above as already blurred,
+// so it can't be split between threads. Rows 0, 1, h-2 and h-1 stay. Taps 1 4 10 1 on the rows y-2, y-1, y, y+2,
+// then 1 4 6 4 1 across (the edge sample repeated twice), divided by 256.
+template<typename T,typename N>
+static void MarcBlur_HQ(unsigned char *psrc,const int32_t src_pitch,const int32_t src_height,const int32_t row_size)
+{
+	const int32_t w=row_size/(int32_t)sizeof(T);
+
+	if ((w<1) || (src_height<5)) return;
+
+	std::vector<N> buf((size_t)w+4);
+	N *row=&buf[0]+2;
+
+	for(int32_t y=2; y<(src_height-2); y++)
+	{
+		const T *a=(const T *)(psrc+(ptrdiff_t)(y-2)*src_pitch);
+		const T *b=(const T *)(psrc+(ptrdiff_t)(y-1)*src_pitch);
+		T *c=(T *)(psrc+(ptrdiff_t)y*src_pitch);
+		const T *e=(const T *)(psrc+(ptrdiff_t)(y+2)*src_pitch);
+
+		for(int32_t x=0; x<w; x++) row[x]=(N)a[x]+4*(N)b[x]+10*(N)c[x]+(N)e[x];
+		row[-2]=row[-1]=row[0];
+		row[w]=row[w+1]=row[w-1];
+		for(int32_t x=0; x<w; x++)
+			c[x]=(T)div256_n(N(row[x-2]+4*row[x-1]+6*row[x]+4*row[x+1]+row[x+2]));
+	}
+}
+// Whole plane version of a pass of types 3 and 4 (single thread): both directions, or only one when the flag is false.
+template<typename T,typename N>
+static void MarcBlur_Plane(unsigned char *psrc,unsigned char *ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
+	const int32_t src_height,const int32_t row_size,const int type,const bool processH,const bool processV)
+{
+	if (type==3)
+	{
+		MarcBlur_H2_MT<T,N>(psrc,ptmp,src_pitch,tmp_pitch,src_height,row_size,processH,0,src_height);
+		MarcBlur_V2_MT<T,N>(psrc,ptmp,src_pitch,tmp_pitch,src_height,row_size,processV,0,src_height);
+	}
+	else
+	{
+		MarcBlur_H6_MT<T,N>(psrc,ptmp,src_pitch,tmp_pitch,src_height,row_size,processH,0,src_height);
+		MarcBlur_V7_MT<T,N>(psrc,ptmp,src_pitch,tmp_pitch,src_height,row_size,processV,0,src_height);
+	}
+}
+// MARCBLUR_TEST_END
+
+
 static AVS_FORCEINLINE uint8_t BlurR6_Pixel_8(const uint8_t *psrc,const int32_t x,const int32_t width)
 {
     const int32_t wm1=width-1;
@@ -4893,6 +5420,23 @@ static void SetPlane_16(PVideoFrame &dst, int plane,const uint16_t value, const 
 }
 
 
+static void SetPlane_32(PVideoFrame &dst,const int plane,const float value,const VideoInfo &dst_vi)
+{
+  const int dst_pitch = dst->GetPitch(plane);
+  unsigned char *pdst = dst->GetWritePtr(plane);
+  const int width = dst->GetRowSize(plane) >> 2;
+  int height = dst->GetHeight(plane);
+
+    for (; height--; pdst += dst_pitch)
+	{
+		float *p=(float *)pdst;
+
+		for(int i=0; i<width; i++)
+			*p++=value;
+	}
+}
+
+
 static void CopyPlane(PVideoFrame &src, PVideoFrame &dst, int plane, const VideoInfo &dst_vi)
 {
   const int src_pitch = src->GetPitch(plane);
@@ -6556,9 +7100,9 @@ NOT_ORIGINAL:
 }
 
 
-aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,int _mask,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	bool _avsp, IScriptEnvironment *env) :
-    GenericVideoFilter(_child), thresh(_thresh), chroma(_chroma),threshC(_threshC),sleep(_sleep),threads(_threads),avsp(_avsp)
+    GenericVideoFilter(_child), thresh(_thresh), chroma(_chroma),threshC(_threshC),mask(_mask),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
 	grey = vi.IsY();
 	isRGBPfamily = vi.IsPlanarRGB() || vi.IsPlanarRGBA();
@@ -6571,11 +7115,6 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _thr
 
     if (grey) chroma = 1;
 
-	if (pixelsize>2)
-	{
-		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aSobel: Only 8 -> 16 bits supported");
-	}
 	if (!(vi.IsYUV() && vi.IsPlanar()))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
@@ -6595,6 +7134,11 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,uint8_t _thr
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aSobel: 'chroma' must be 0..6");
+	}
+	if ((mask<0) || (mask>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aSobel: 'mask' must be 0,1");
 	}
 
 	StaticThreadpoolF=StaticThreadpool;
@@ -6704,6 +7248,60 @@ void aSobel::StaticThreadpool(void *ptr)
 				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max,
 				mt_data_inf->top,mt_data_inf->bottom);
 			break;
+			// 32 bits
+		case 7 :
+			Sobel_32_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 8 :
+			Sobel_32_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_32_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+			// MarcFD's mask
+		case 9 :
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 10 :
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,ptrClass->bits_per_pixel,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 11 :
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 12 :
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 13 :
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 14 :
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
 		default : break;
 	}
 }
@@ -6782,11 +7380,12 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 	}
 
 	uint8_t f_proc;
-	const uint8_t offs_16b=(pixelsize==1) ? 0:3;
+	const uint8_t offs_16b=(pixelsize==1) ? 0:((pixelsize==2) ? 3:6);
+	const uint8_t offs_orig=pixelsize >> 1; // 0: 8 bits, 1: 16 bits, 2: float
 
   if (chroma<5)
   {
-	  f_proc=1+offs_16b;
+	  f_proc=(mask==0) ? (1+offs_16b):(9+offs_orig);
 
 	  for(uint8_t i=0; i<threads_number; i++)
 		  MT_ThreadGF[i].f_process=f_proc;
@@ -6804,8 +7403,16 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(dst,PLANAR_U,0.0f,vi);
+			  SetPlane_32(dst,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 : break;
@@ -6814,7 +7421,7 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
     CopyPlane(src,dst,PLANAR_V,vi);
     break;
   default :
-	  f_proc=2+offs_16b;
+	  f_proc=(mask==0) ? (2+offs_16b):(12+offs_orig);
 
 	  for(uint8_t i=0; i<threads_number; i++)
 		  MT_ThreadGF[i].f_process=f_proc;
@@ -6832,8 +7439,21 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 
   if (chroma<5)
   {
-	if (pixelsize==1) Sobel_8(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh);
-	else Sobel_16(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,bits_per_pixel);
+	if (mask!=0)
+	{
+		if (pixelsize==1) Sobel_Orig_8_MT(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,0,src_height_Y);
+		else
+		{
+			if (pixelsize==2) Sobel_Orig_16_MT(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,bits_per_pixel,0,src_height_Y);
+			else Sobel_Orig_32_MT(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,0,src_height_Y);
+		}
+	}
+	else if (pixelsize==1) Sobel_8(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh);
+	else
+	{
+		if (pixelsize==2) Sobel_16(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh,bits_per_pixel);
+		else Sobel_32(psrc_Y,pdst_Y,src_pitch_Y,dst_pitch_Y,src_height_Y,dst_row_size_Y,thresh);
+	}
   }
   else
     CopyPlane(src,dst,PLANAR_Y,vi);
@@ -6848,8 +7468,16 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(dst,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(dst,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(dst,PLANAR_U,0.0f,vi);
+			  SetPlane_32(dst,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 : break;
@@ -6858,15 +7486,44 @@ PVideoFrame __stdcall aSobel::GetFrame(int n, IScriptEnvironment *env)
     CopyPlane(src,dst,PLANAR_V,vi);
     break;
   default :
-	  if (pixelsize==1)
+	  if (mask!=0)
+	  {
+		  if (pixelsize==1)
+		  {
+			  Sobel_Orig_8_MT(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,0,src_height_U);
+			  Sobel_Orig_8_MT(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,0,src_height_V);
+		  }
+		  else
+		  {
+			  if (pixelsize==2)
+			  {
+				  Sobel_Orig_16_MT(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,bits_per_pixel,0,src_height_U);
+				  Sobel_Orig_16_MT(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,bits_per_pixel,0,src_height_V);
+			  }
+			  else
+			  {
+				  Sobel_Orig_32_MT(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,0,src_height_U);
+				  Sobel_Orig_32_MT(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,0,src_height_V);
+			  }
+		  }
+	  }
+	  else if (pixelsize==1)
 	  {
 		  Sobel_8(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC);
 		  Sobel_8(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC);
 	  }
 	  else
 	  {
-		  Sobel_16(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,bits_per_pixel);
-		  Sobel_16(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,bits_per_pixel);
+		  if (pixelsize==2)
+		  {
+			  Sobel_16(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC,bits_per_pixel);
+			  Sobel_16(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC,bits_per_pixel);
+		  }
+		  else
+		  {
+			  Sobel_32(psrc_U,pdst_U,src_pitch_U,dst_pitch_U,src_height_U,dst_row_size_U,threshC);
+			  Sobel_32(psrc_V,pdst_V,src_pitch_V,dst_pitch_V,src_height_V,dst_row_size_V,threshC);
+		  }
 	  }
     break;
   }
@@ -6894,11 +7551,6 @@ aBlur::aBlur(PClip _child, int _blur_level, int _blur_type, int _chroma, int _bl
 
 	if (grey) chroma = 1;
 
-	if (pixelsize>2)
-	{
-		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aBlur: Only 8 -> 16 bits supported");
-	}
 	if (!(vi.IsYUV() && vi.IsPlanar()))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
@@ -6924,10 +7576,15 @@ aBlur::aBlur(PClip _child, int _blur_level, int _blur_type, int _chroma, int _bl
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aBlur: 'blurVC' must be >=0");
 	}
-	if ((blur_type<0) || (blur_type>1))
+	if ((blur_type<0) || (blur_type>4))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aBlur: 'type' must be 0,1");
+		env->ThrowError("aBlur: 'type' must be 0..4");
+	}
+	if ((blur_type==2) && ((blur_levelV!=blur_level) || (blur_levelVC!=blur_levelC)))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aBlur: type=2 is a single 2D filter: 'blurV' must be equal to 'blur' and 'blurVC' to 'blurC'");
 	}
 	if ((chroma<0) || (chroma>6))
 	{
@@ -7217,6 +7874,497 @@ void aBlur::StaticThreadpool(void *ptr)
 				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
 				mt_data_inf->cprocessV,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
 			break;
+			// 32 bits
+		case 49 :
+			BlurR2_32_MT_H((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 50 :
+			BlurR2_32_MT_V((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 51 :
+			BlurR6_32_MT_H((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 52 :
+			BlurR6_32_MT_V((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 53 :
+			BlurR2_32_MT_H((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 54 :
+			BlurR2_32_MT_V((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 55 :
+			BlurR6_32_MT_H((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 56 :
+			BlurR6_32_MT_V((unsigned char *const)mt_data_inf->src_Y1,(unsigned char *const)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 57 :
+			BlurR2_32_MT_H((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR2_32_MT_H((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 58 :
+			BlurR2_32_MT_V((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR2_32_MT_V((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 59 :
+			BlurR6_32_MT_H((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR6_32_MT_H((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 60 :
+			BlurR6_32_MT_V((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR6_32_MT_V((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 61 :
+			BlurR2_32_MT_H((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR2_32_MT_H((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 62 :
+			BlurR2_32_MT_V((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR2_32_MT_V((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 63 :
+			BlurR6_32_MT_H((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR6_32_MT_H((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 64 :
+			BlurR6_32_MT_V((unsigned char *const)mt_data_inf->src_U1,(unsigned char *const)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			BlurR6_32_MT_V((unsigned char *const)mt_data_inf->src_V1,(unsigned char *const)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+				// MarcFD blurs (type 2 is not threaded), 65-88: all the steps, 89-112: the steps of the passes done in only one direction (processH/processV)
+		case 65 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 66 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 67 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 68 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 69 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H6_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 70 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 71 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H2_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 72 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 73 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 74 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 75 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 76 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 77 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H6_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 78 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 79 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H2_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 80 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 81 :
+			MarcBlur_H6_MT<float,float>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 82 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 83 :
+			MarcBlur_H2_MT<float,float>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 84 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				true,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 85 :
+			MarcBlur_H6_MT<float,float>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H6_MT<float,float>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 86 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 87 :
+			MarcBlur_H2_MT<float,float>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H2_MT<float,float>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 88 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				true,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+			// Same, for the passes done in only one direction
+		case 89 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 90 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 91 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 92 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 93 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H6_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 94 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 95 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H2_MT<uint8_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 96 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 97 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 98 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 99 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 100 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 101 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H6_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 102 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 103 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H2_MT<uint16_t,int32_t>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 104 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 105 :
+			MarcBlur_H6_MT<float,float>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 106 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 107 :
+			MarcBlur_H2_MT<float,float>((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processH,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 108 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y1,
+				mt_data_inf->processV,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 109 :
+			MarcBlur_H6_MT<float,float>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H6_MT<float,float>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 110 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 111 :
+			MarcBlur_H2_MT<float,float>((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_H2_MT<float,float>((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessH,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 112 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				mt_data_inf->cprocessV,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
 		default : break;
 	}
 }
@@ -7309,9 +8457,49 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 	}
 
 	  uint8_t f_proc;
-	  const uint8_t offs_16b=(pixelsize==1) ? 0:24;
+	  const uint8_t offs_16b=(pixelsize==1) ? 0:((pixelsize==2) ? 24:48);
 
-  if (chroma<5)
+  if ((chroma<5) && (blur_type>=2))
+  {
+	  if (blur_type==2)
+	  {
+		for (int i=0; i<blurL; i++)
+		{
+			if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wpsrc_Y,src_pitch_Y,src_height_Y,src_row_size_Y);
+			else
+			{
+				if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wpsrc_Y,src_pitch_Y,src_height_Y,src_row_size_Y);
+				else MarcBlur_HQ<float,float>(wpsrc_Y,src_pitch_Y,src_height_Y,src_row_size_Y);
+			}
+		}
+	  }
+	  else
+	  {
+		const uint8_t base=(uint8_t)(65+8*(pixelsize>>1)+((blur_type==3) ? 2:0)+0);
+
+		for (int i=0; i<blurL; i++)
+		{
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process=base;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process++;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+		}
+		for (int i=0; i<blurLr; i++)
+		{
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process=base+24;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process++;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+		}
+	  }
+  }
+  else if (chroma<5)
   {
 	  f_proc=(blur_type==1) ? (1+offs_16b):(3+offs_16b);
 
@@ -7349,14 +8537,69 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(src,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(src,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(src,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(src,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(src,PLANAR_U,0.0f,vi);
+			  SetPlane_32(src,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 :
   case 2 :
     break;
   default :
+	if (blur_type>=2)
+	{
+	  if (blur_type==2)
+	  {
+		for (int i=0; i<cblurL; i++)
+		{
+			if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wpsrc_U,src_pitch_U,src_height_U,src_row_size_U);
+			else
+			{
+				if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wpsrc_U,src_pitch_U,src_height_U,src_row_size_U);
+				else MarcBlur_HQ<float,float>(wpsrc_U,src_pitch_U,src_height_U,src_row_size_U);
+			}
+			if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wpsrc_V,src_pitch_V,src_height_V,src_row_size_V);
+			else
+			{
+				if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wpsrc_V,src_pitch_V,src_height_V,src_row_size_V);
+				else MarcBlur_HQ<float,float>(wpsrc_V,src_pitch_V,src_height_V,src_row_size_V);
+			}
+		}
+	  }
+	  else
+	  {
+		const uint8_t base=(uint8_t)(65+8*(pixelsize>>1)+((blur_type==3) ? 2:0)+4);
+
+		for (int i=0; i<cblurL; i++)
+		{
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process=base;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process++;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+		}
+		for (int i=0; i<cblurLr; i++)
+		{
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process=base+24;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+			for(uint8_t j=0; j<threads_number; j++)
+				MT_ThreadGF[j].f_process++;
+			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+		}
+	  }
+		break;
+	}
 	  f_proc=(blur_type==1) ? (9+offs_16b):(11+offs_16b);
 
 	for (int i=0; i<cblurL; i++)
@@ -7393,7 +8636,43 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
   else
   {
 
-  if (chroma<5)
+  if ((chroma<5) && (blur_type>=2))
+  {
+	if (blur_type==2)
+	{
+		for (int i=0; i<blurL; i++)
+		{
+			if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wpsrc_Y,src_pitch_Y,src_height_Y,src_row_size_Y);
+			else
+			{
+				if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wpsrc_Y,src_pitch_Y,src_height_Y,src_row_size_Y);
+				else MarcBlur_HQ<float,float>(wpsrc_Y,src_pitch_Y,src_height_Y,src_row_size_Y);
+			}
+		}
+	}
+	else
+	{
+		for (int i=0; i<blurL; i++)
+		{
+			if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,blur_type,true,true);
+			else
+			{
+				if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,blur_type,true,true);
+				else MarcBlur_Plane<float,float>(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,blur_type,true,true);
+			}
+		}
+		for (int i=0; i<blurLr; i++)
+		{
+			if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,blur_type,processH,processV);
+			else
+			{
+				if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,blur_type,processH,processV);
+				else MarcBlur_Plane<float,float>(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,blur_type,processH,processV);
+			}
+		}
+	}
+  }
+  else if (chroma<5)
   {
 	for (int i=0; i<blurL; i++)
 	{
@@ -7404,8 +8683,16 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 		}
 		else
 		{
-			if (blur_type==1) BlurR2_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,true,true);
-			else BlurR6_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,true,true);
+			if (pixelsize==2)
+			{
+				if (blur_type==1) BlurR2_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,true,true);
+				else BlurR6_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,true,true);
+			}
+			else
+			{
+				if (blur_type==1) BlurR2_32(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,true,true);
+				else BlurR6_32(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,true,true);
+			}
 		}
 	}
 	for (int i=0; i<blurLr; i++)
@@ -7417,8 +8704,16 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 		}
 		else
 		{
-			if (blur_type==1) BlurR2_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,processH,processV);
-			else BlurR6_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,processH,processV);
+			if (pixelsize==2)
+			{
+				if (blur_type==1) BlurR2_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,processH,processV);
+				else BlurR6_16(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,processH,processV);
+			}
+			else
+			{
+				if (blur_type==1) BlurR2_32(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,processH,processV);
+				else BlurR6_32(wpsrc_Y,wptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,src_row_size_Y,processH,processV);
+			}
 		}
 	}
   }
@@ -7432,14 +8727,83 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 	  }
 	  else
 	  {
-		  SetPlane_16(src,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
-		  SetPlane_16(src,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  if (pixelsize==2)
+		  {
+			  SetPlane_16(src,PLANAR_U,0x80 << (bits_per_pixel-8),vi);
+			  SetPlane_16(src,PLANAR_V,0x80 << (bits_per_pixel-8),vi);
+		  }
+		  else
+		  {
+			  SetPlane_32(src,PLANAR_U,0.0f,vi);
+			  SetPlane_32(src,PLANAR_V,0.0f,vi);
+		  }
 	  }
     break;
   case 1 :
   case 2 :
     break;
   default :
+	if (blur_type>=2)
+	{
+	if (blur_type==2)
+	{
+		for (int i=0; i<cblurL; i++)
+		{
+			if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wpsrc_U,src_pitch_U,src_height_U,src_row_size_U);
+			else
+			{
+				if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wpsrc_U,src_pitch_U,src_height_U,src_row_size_U);
+				else MarcBlur_HQ<float,float>(wpsrc_U,src_pitch_U,src_height_U,src_row_size_U);
+			}
+			if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wpsrc_V,src_pitch_V,src_height_V,src_row_size_V);
+			else
+			{
+				if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wpsrc_V,src_pitch_V,src_height_V,src_row_size_V);
+				else MarcBlur_HQ<float,float>(wpsrc_V,src_pitch_V,src_height_V,src_row_size_V);
+			}
+		}
+	}
+	else
+	{
+		for (int i=0; i<cblurL; i++)
+		{
+			if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,blur_type,true,true);
+			else
+			{
+				if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,blur_type,true,true);
+				else MarcBlur_Plane<float,float>(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,blur_type,true,true);
+			}
+		}
+		for (int i=0; i<cblurLr; i++)
+		{
+			if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,blur_type,cprocessH,cprocessV);
+			else
+			{
+				if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,blur_type,cprocessH,cprocessV);
+				else MarcBlur_Plane<float,float>(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,blur_type,cprocessH,cprocessV);
+			}
+		}
+		for (int i=0; i<cblurL; i++)
+		{
+			if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,blur_type,true,true);
+			else
+			{
+				if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,blur_type,true,true);
+				else MarcBlur_Plane<float,float>(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,blur_type,true,true);
+			}
+		}
+		for (int i=0; i<cblurLr; i++)
+		{
+			if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,blur_type,cprocessH,cprocessV);
+			else
+			{
+				if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,blur_type,cprocessH,cprocessV);
+				else MarcBlur_Plane<float,float>(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,blur_type,cprocessH,cprocessV);
+			}
+		}
+	}
+		break;
+	}
 	for (int i=0; i<cblurL; i++)
 	{
 		if (pixelsize==1)
@@ -7449,8 +8813,16 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 		}
 		else
 		{
-			if (blur_type==1) BlurR2_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,true,true);
-			else BlurR6_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,true,true);
+			if (pixelsize==2)
+			{
+				if (blur_type==1) BlurR2_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,true,true);
+				else BlurR6_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,true,true);
+			}
+			else
+			{
+				if (blur_type==1) BlurR2_32(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,true,true);
+				else BlurR6_32(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,true,true);
+			}
 		}
 	}
 	for (int i=0; i<cblurLr; i++)
@@ -7462,8 +8834,16 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 		}
 		else
 		{
-			if (blur_type==1) BlurR2_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,cprocessH,cprocessV);
-			else BlurR6_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,cprocessH,cprocessV);
+			if (pixelsize==2)
+			{
+				if (blur_type==1) BlurR2_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,cprocessH,cprocessV);
+				else BlurR6_16(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,cprocessH,cprocessV);
+			}
+			else
+			{
+				if (blur_type==1) BlurR2_32(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,cprocessH,cprocessV);
+				else BlurR6_32(wpsrc_U,wptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,src_row_size_U,cprocessH,cprocessV);
+			}
 		}
 	}
 	for (int i=0; i<cblurL; i++)
@@ -7475,8 +8855,16 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 		}
 		else
 		{
-			if (blur_type==1) BlurR2_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,true,true);
-			else BlurR6_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,true,true);
+			if (pixelsize==2)
+			{
+				if (blur_type==1) BlurR2_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,true,true);
+				else BlurR6_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,true,true);
+			}
+			else
+			{
+				if (blur_type==1) BlurR2_32(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,true,true);
+				else BlurR6_32(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,true,true);
+			}
 		}
 	}
 	for (int i=0; i<cblurLr; i++)
@@ -7488,8 +8876,16 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 		}
 		else
 		{
-			if (blur_type==1) BlurR2_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,cprocessH,cprocessV);
-			else BlurR6_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,cprocessH,cprocessV);
+			if (pixelsize==2)
+			{
+				if (blur_type==1) BlurR2_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,cprocessH,cprocessV);
+				else BlurR6_16(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,cprocessH,cprocessV);
+			}
+			else
+			{
+				if (blur_type==1) BlurR2_32(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,cprocessH,cprocessV);
+				else BlurR6_32(wpsrc_V,wptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,src_row_size_V,cprocessH,cprocessV);
+			}
 		}
 	}
     break;
@@ -8922,7 +10318,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  thresh=args[1].AsInt(0x80);
 	  args[3].Defined() ? threshC=args[3].AsInt(-1) : threshC=thresh;
 
-	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,threads_number,sleep,negativePrefetch,avsp,env);
+	return new aSobel(args[0].AsClip(),thresh,args[2].AsInt(1),threshC,args[11].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 3 :
@@ -8997,7 +10393,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  }
 
 	  blurt=args[2].AsInt(1);
-	  args[1].Defined() ? blur=args[1].AsInt(-1) : blur=((blurt==0) ? 2:3);
+	  args[1].Defined() ? blur=args[1].AsInt(-1) : blur=((blurt==0) ? 2:((blurt==1) ? 3:((blurt==4) ? 2:6)));
 	  args[4].Defined() ? blurV=args[4].AsInt(-1) : blurV=blur;
 	  args[5].Defined() ? blurC=args[5].AsInt(-1) : blurC=(blur+1)>>1;
 	  args[6].Defined() ? blurVC=args[6].AsInt(-1) : blurVC=blurC;
@@ -9206,7 +10602,7 @@ AvisynthPluginInit3(IScriptEnvironment* env, const AVS_Linkage* const vectors)
   env->AddFunction("aWarpSharp", "c[depth]f[blurlevel]i[thresh]f[cm]i[bm]i[show]b[original]b" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)1);
   env->AddFunction("aSobel", "c[thresh]i[chroma]i[threshC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)2);
+	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mask]i", Create_aWarpSharp, (void*)2);
   env->AddFunction("aBlur", "c[blur]i[type]i[chroma]i[blurV]i[blurC]i[blurVC]i" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)3);
   env->AddFunction("aWarp", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
