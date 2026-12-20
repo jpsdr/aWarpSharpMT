@@ -6076,10 +6076,15 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aWarpSharp: 'mask' must be 0,1");
 	}
-	if ((blur_type<0) || (blur_type>1))
+	if ((blur_type<0) || (blur_type>4))
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
-		env->ThrowError("aWarpSharp: 'type' must be 0,1");
+		env->ThrowError("aWarpSharp: 'type' must be 0..4");
+	}
+	if ((blur_type==2) && ((blur_levelV!=blur_level) || (blur_levelVC!=blur_levelC)))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aWarpSharp: type=2 is a single 2D filter: 'blurV' must be equal to 'blur' and 'blurVC' to 'blurC'");
 	}
 	if ((depth<-128) || (depth>127))
 	{
@@ -6738,6 +6743,319 @@ void aWarpSharp::StaticThreadpool(void *ptr)
 				mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
 				ptrClass->threshC,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
+			// MarcFD blurs (type 2 is not threaded)
+		case 162 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 163 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 164 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 165 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 166 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processH,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 167 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processV,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 168 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processH,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 169 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processV,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 170 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H6_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 171 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 172 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 173 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 174 :
+			MarcBlur_H6_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H6_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 175 :
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V7_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 176 :
+			MarcBlur_H2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 177 :
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V2_MT<uint8_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 178 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 179 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 180 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 181 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 182 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processH,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 183 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processV,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 184 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processH,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 185 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processV,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 186 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H6_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 187 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 188 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 189 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 190 :
+			MarcBlur_H6_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H6_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 191 :
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V7_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 192 :
+			MarcBlur_H2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 193 :
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V2_MT<uint16_t,int32_t>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 194 :
+			MarcBlur_H6_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 195 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 196 :
+			MarcBlur_H2_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 197 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,true,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 198 :
+			MarcBlur_H6_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processH,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 199 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processV,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 200 :
+			MarcBlur_H2_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processH,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 201 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->dst_Y1,(unsigned char *)mt_data_inf->dst_Y2,
+				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->dst_Y_h,
+				mt_data_inf->row_size_Y2,mt_data_inf->processV,mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
+			break;
+		case 202 :
+			MarcBlur_H6_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H6_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 203 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 204 :
+			MarcBlur_H2_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H2_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 205 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,true,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 206 :
+			MarcBlur_H6_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H6_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 207 :
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V7_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 208 :
+			MarcBlur_H2_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_H2_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessH,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 209 :
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->dst_U1,(unsigned char *)mt_data_inf->dst_U2,
+				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->dst_U_h,
+				mt_data_inf->row_size_U1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			MarcBlur_V2_MT<float,float>((unsigned char *)mt_data_inf->dst_V1,(unsigned char *)mt_data_inf->dst_V2,
+				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->dst_V_h,
+				mt_data_inf->row_size_V1,mt_data_inf->cprocessV,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
 		// Old original version
 		case 71 :
 			orig_Sobel_MT_c((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
@@ -7334,30 +7652,73 @@ NOT_ORIGINAL:
 				MT_ThreadGF[i].f_process=f_proc;
 			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
 
-			f_proc=(blur_type==1) ? (2+offs_16b):(4+offs_16b);
-
-			for (int i=0; i<blurL; i++)
+			if (blur_type>=2)
 			{
-				for(uint8_t i=0; i<threads_number; i++)
-					MT_ThreadGF[i].f_process=f_proc;
-				if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+				if (blur_type==2)
+				{
+					for (int i=0; i<blurL; i++)
+					{
+						if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wptmp_Y,tmp_pitch_Y,tmp_height_Y,tmp_row_size_Y);
+						else
+						{
+							if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wptmp_Y,tmp_pitch_Y,tmp_height_Y,tmp_row_size_Y);
+							else MarcBlur_HQ<float,float>(wptmp_Y,tmp_pitch_Y,tmp_height_Y,tmp_row_size_Y);
+						}
+					}
+				}
+				else
+				{
+					f_proc=(uint8_t)(162+16*(pixelsize >> 1)+((blur_type==3) ? 2:0)+0);
 
-				for(uint8_t i=0; i<threads_number; i++)
-					MT_ThreadGF[i].f_process++;
-				if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+					for (int i=0; i<blurL; i++)
+					{
+						for(uint8_t j=0; j<threads_number; j++)
+							MT_ThreadGF[j].f_process=f_proc+0;
+						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+						for(uint8_t j=0; j<threads_number; j++)
+							MT_ThreadGF[j].f_process++;
+						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+					}
+					for (int i=0; i<blurLr; i++)
+					{
+						for(uint8_t j=0; j<threads_number; j++)
+							MT_ThreadGF[j].f_process=f_proc+4;
+						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+						for(uint8_t j=0; j<threads_number; j++)
+							MT_ThreadGF[j].f_process++;
+						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+					}
+				}
 			}
-
-			f_proc=(blur_type==1) ? (6+offs_16b):(8+offs_16b);
-
-			for (int i=0; i<blurLr; i++)
+			else
 			{
-				for(uint8_t i=0; i<threads_number; i++)
-					MT_ThreadGF[i].f_process=f_proc;
-				if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+				f_proc=(blur_type==1) ? (2+offs_16b):(4+offs_16b);
 
-				for(uint8_t i=0; i<threads_number; i++)
-					MT_ThreadGF[i].f_process++;
-				if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+				for (int i=0; i<blurL; i++)
+				{
+					for(uint8_t i=0; i<threads_number; i++)
+						MT_ThreadGF[i].f_process=f_proc;
+					if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+					for(uint8_t i=0; i<threads_number; i++)
+						MT_ThreadGF[i].f_process++;
+					if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+				}
+
+				f_proc=(blur_type==1) ? (6+offs_16b):(8+offs_16b);
+
+				for (int i=0; i<blurLr; i++)
+				{
+					for(uint8_t i=0; i<threads_number; i++)
+						MT_ThreadGF[i].f_process=f_proc;
+					if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+					for(uint8_t i=0; i<threads_number; i++)
+						MT_ThreadGF[i].f_process++;
+					if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+				}
 			}
 
 			if ((chroma!=6) && ((depth!=0) || (depthV!=0)))
@@ -7409,30 +7770,79 @@ NOT_ORIGINAL:
 						MT_ThreadGF[i].f_process=f_proc;
 					if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
 
-					f_proc=(blur_type==1) ? (12+offs_16b):(14+offs_16b);
-
-					for (int i=0; i<cblurL; i++)
+					if (blur_type>=2)
 					{
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process=f_proc;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+						if (blur_type==2)
+						{
+							for (int i=0; i<cblurL; i++)
+							{
+								if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wptmp_U,tmp_pitch_U,tmp_height_U,tmp_row_size_U);
+								else
+								{
+									if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wptmp_U,tmp_pitch_U,tmp_height_U,tmp_row_size_U);
+									else MarcBlur_HQ<float,float>(wptmp_U,tmp_pitch_U,tmp_height_U,tmp_row_size_U);
+								}
+								if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wptmp_V,tmp_pitch_V,tmp_height_V,tmp_row_size_V);
+								else
+								{
+									if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wptmp_V,tmp_pitch_V,tmp_height_V,tmp_row_size_V);
+									else MarcBlur_HQ<float,float>(wptmp_V,tmp_pitch_V,tmp_height_V,tmp_row_size_V);
+								}
+							}
+						}
+						else
+						{
+							f_proc=(uint8_t)(162+16*(pixelsize >> 1)+((blur_type==3) ? 2:0)+8);
 
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process++;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+							for (int i=0; i<cblurL; i++)
+							{
+								for(uint8_t j=0; j<threads_number; j++)
+									MT_ThreadGF[j].f_process=f_proc+0;
+								if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+								for(uint8_t j=0; j<threads_number; j++)
+									MT_ThreadGF[j].f_process++;
+								if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+							}
+							for (int i=0; i<cblurLr; i++)
+							{
+								for(uint8_t j=0; j<threads_number; j++)
+									MT_ThreadGF[j].f_process=f_proc+4;
+								if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+								for(uint8_t j=0; j<threads_number; j++)
+									MT_ThreadGF[j].f_process++;
+								if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+							}
+						}
 					}
-
-					f_proc=(blur_type==1) ? (16+offs_16b):(18+offs_16b);
-
-					for (int i=0; i<cblurLr; i++)
+					else
 					{
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process=f_proc;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+						f_proc=(blur_type==1) ? (12+offs_16b):(14+offs_16b);
 
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process++;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+						for (int i=0; i<cblurL; i++)
+						{
+							for(uint8_t i=0; i<threads_number; i++)
+								MT_ThreadGF[i].f_process=f_proc;
+							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+							for(uint8_t i=0; i<threads_number; i++)
+								MT_ThreadGF[i].f_process++;
+							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+						}
+
+						f_proc=(blur_type==1) ? (16+offs_16b):(18+offs_16b);
+
+						for (int i=0; i<cblurLr; i++)
+						{
+							for(uint8_t i=0; i<threads_number; i++)
+								MT_ThreadGF[i].f_process=f_proc;
+							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+
+							for(uint8_t i=0; i<threads_number; i++)
+								MT_ThreadGF[i].f_process++;
+							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
+						}
 					}
 
 					f_proc=20+offs_16b;
@@ -7508,45 +7918,84 @@ NOT_ORIGINAL:
 				if (pixelsize==2) Sobel_16(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh,bits_per_pixel);
 				else Sobel_32(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh);
 			}
-			for (int i=0; i<blurL; i++)
+			if (blur_type>=2)
 			{
-				if (pixelsize==1)
+				if (blur_type==2)
 				{
-					if (blur_type==1) BlurR2_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
-					else BlurR6_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+					for (int i=0; i<blurL; i++)
+					{
+						if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wptmp_Y,tmp_pitch_Y,tmp_height_Y,tmp_row_size_Y);
+						else
+						{
+							if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wptmp_Y,tmp_pitch_Y,tmp_height_Y,tmp_row_size_Y);
+							else MarcBlur_HQ<float,float>(wptmp_Y,tmp_pitch_Y,tmp_height_Y,tmp_row_size_Y);
+						}
+					}
 				}
 				else
 				{
-					if (pixelsize==2)
+					for (int i=0; i<blurL; i++)
 					{
-						if (blur_type==1) BlurR2_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
-						else BlurR6_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+						if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,blur_type,true,true);
+						else
+						{
+							if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,blur_type,true,true);
+							else MarcBlur_Plane<float,float>(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,blur_type,true,true);
+						}
 					}
-					else
+					for (int i=0; i<blurLr; i++)
 					{
-						if (blur_type==1) BlurR2_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
-						else BlurR6_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+						if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,blur_type,processH,processV);
+						else
+						{
+							if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,blur_type,processH,processV);
+							else MarcBlur_Plane<float,float>(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,blur_type,processH,processV);
+						}
 					}
 				}
 			}
-			for (int i=0; i<blurLr; i++)
+			else
 			{
-				if (pixelsize==1)
+				for (int i=0; i<blurL; i++)
 				{
-					if (blur_type==1) BlurR2_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
-					else BlurR6_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
-				}
-				else
-				{
-					if (pixelsize==2)
+					if (pixelsize==1)
 					{
-						if (blur_type==1) BlurR2_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
-						else BlurR6_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+						if (blur_type==1) BlurR2_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+						else BlurR6_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
 					}
 					else
 					{
-						if (blur_type==1) BlurR2_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
-						else BlurR6_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+						if (pixelsize==2)
+						{
+							if (blur_type==1) BlurR2_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+							else BlurR6_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+						}
+						else
+						{
+							if (blur_type==1) BlurR2_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+							else BlurR6_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,true,true);
+						}
+					}
+				}
+				for (int i=0; i<blurLr; i++)
+				{
+					if (pixelsize==1)
+					{
+						if (blur_type==1) BlurR2_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+						else BlurR6_8(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+					}
+					else
+					{
+						if (pixelsize==2)
+						{
+							if (blur_type==1) BlurR2_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+							else BlurR6_16(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+						}
+						else
+						{
+							if (blur_type==1) BlurR2_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+							else BlurR6_32(wptmp_Y,wpdst_Y,tmp_pitch_Y,dst_pitch_Y,tmp_height_Y,tmp_row_size_Y,processH,processV);
+						}
 					}
 				}
 			}
@@ -7609,45 +8058,84 @@ NOT_ORIGINAL:
 						if (pixelsize==2) Sobel_16(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC,bits_per_pixel);
 						else Sobel_32(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC);
 					}
-					for (int i=0; i<cblurL; i++)
+					if (blur_type>=2)
 					{
-						if (pixelsize==1)
+						if (blur_type==2)
 						{
-							if (blur_type==1) BlurR2_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
-							else BlurR6_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+							for (int i=0; i<cblurL; i++)
+							{
+								if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wptmp_U,tmp_pitch_U,tmp_height_U,tmp_row_size_U);
+								else
+								{
+									if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wptmp_U,tmp_pitch_U,tmp_height_U,tmp_row_size_U);
+									else MarcBlur_HQ<float,float>(wptmp_U,tmp_pitch_U,tmp_height_U,tmp_row_size_U);
+								}
+							}
 						}
 						else
 						{
-							if (pixelsize==2)
+							for (int i=0; i<cblurL; i++)
 							{
-								if (blur_type==1) BlurR2_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
-								else BlurR6_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+								if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,blur_type,true,true);
+								else
+								{
+									if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,blur_type,true,true);
+									else MarcBlur_Plane<float,float>(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,blur_type,true,true);
+								}
 							}
-							else
+							for (int i=0; i<cblurLr; i++)
 							{
-								if (blur_type==1) BlurR2_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
-								else BlurR6_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+								if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,blur_type,cprocessH,cprocessV);
+								else
+								{
+									if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,blur_type,cprocessH,cprocessV);
+									else MarcBlur_Plane<float,float>(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,blur_type,cprocessH,cprocessV);
+								}
 							}
 						}
 					}
-					for (int i=0; i<cblurLr; i++)
+					else
 					{
-						if (pixelsize==1)
+						for (int i=0; i<cblurL; i++)
 						{
-							if (blur_type==1) BlurR2_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
-							else BlurR6_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
-						}
-						else
-						{
-							if (pixelsize==2)
+							if (pixelsize==1)
 							{
-								if (blur_type==1) BlurR2_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
-								else BlurR6_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+								if (blur_type==1) BlurR2_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+								else BlurR6_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
 							}
 							else
 							{
-								if (blur_type==1) BlurR2_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
-								else BlurR6_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+								if (pixelsize==2)
+								{
+									if (blur_type==1) BlurR2_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+									else BlurR6_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+								}
+								else
+								{
+									if (blur_type==1) BlurR2_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+									else BlurR6_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,true,true);
+								}
+							}
+						}
+						for (int i=0; i<cblurLr; i++)
+						{
+							if (pixelsize==1)
+							{
+								if (blur_type==1) BlurR2_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+								else BlurR6_8(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+							}
+							else
+							{
+								if (pixelsize==2)
+								{
+									if (blur_type==1) BlurR2_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+									else BlurR6_16(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+								}
+								else
+								{
+									if (blur_type==1) BlurR2_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+									else BlurR6_32(wptmp_U,wpdst_U,tmp_pitch_U,dst_pitch_U,tmp_height_U,tmp_row_size_U,cprocessH,cprocessV);
+								}
 							}
 						}
 					}
@@ -7673,45 +8161,84 @@ NOT_ORIGINAL:
 						if (pixelsize==2) Sobel_16(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC,bits_per_pixel);
 						else Sobel_32(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC);
 					}
-					for (int i=0; i<cblurL; i++)
+					if (blur_type>=2)
 					{
-						if (pixelsize==1)
+						if (blur_type==2)
 						{
-							if (blur_type==1) BlurR2_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
-							else BlurR6_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+							for (int i=0; i<cblurL; i++)
+							{
+								if (pixelsize==1) MarcBlur_HQ<uint8_t,int32_t>(wptmp_V,tmp_pitch_V,tmp_height_V,tmp_row_size_V);
+								else
+								{
+									if (pixelsize==2) MarcBlur_HQ<uint16_t,int32_t>(wptmp_V,tmp_pitch_V,tmp_height_V,tmp_row_size_V);
+									else MarcBlur_HQ<float,float>(wptmp_V,tmp_pitch_V,tmp_height_V,tmp_row_size_V);
+								}
+							}
 						}
 						else
 						{
-							if (pixelsize==2)
+							for (int i=0; i<cblurL; i++)
 							{
-								if (blur_type==1) BlurR2_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
-								else BlurR6_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+								if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,blur_type,true,true);
+								else
+								{
+									if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,blur_type,true,true);
+									else MarcBlur_Plane<float,float>(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,blur_type,true,true);
+								}
 							}
-							else
+							for (int i=0; i<cblurLr; i++)
 							{
-								if (blur_type==1) BlurR2_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
-								else BlurR6_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+								if (pixelsize==1) MarcBlur_Plane<uint8_t,int32_t>(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,blur_type,cprocessH,cprocessV);
+								else
+								{
+									if (pixelsize==2) MarcBlur_Plane<uint16_t,int32_t>(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,blur_type,cprocessH,cprocessV);
+									else MarcBlur_Plane<float,float>(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,blur_type,cprocessH,cprocessV);
+								}
 							}
 						}
 					}
-					for (int i=0; i<cblurLr; i++)
+					else
 					{
-						if (pixelsize==1)
+						for (int i=0; i<cblurL; i++)
 						{
-							if (blur_type==1) BlurR2_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
-							else BlurR6_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
-						}
-						else
-						{
-							if (pixelsize==2)
+							if (pixelsize==1)
 							{
-								if (blur_type==1) BlurR2_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
-								else BlurR6_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+								if (blur_type==1) BlurR2_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+								else BlurR6_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
 							}
 							else
 							{
-								if (blur_type==1) BlurR2_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
-								else BlurR6_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+								if (pixelsize==2)
+								{
+									if (blur_type==1) BlurR2_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+									else BlurR6_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+								}
+								else
+								{
+									if (blur_type==1) BlurR2_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+									else BlurR6_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,true,true);
+								}
+							}
+						}
+						for (int i=0; i<cblurLr; i++)
+						{
+							if (pixelsize==1)
+							{
+								if (blur_type==1) BlurR2_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+								else BlurR6_8(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+							}
+							else
+							{
+								if (pixelsize==2)
+								{
+									if (blur_type==1) BlurR2_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+									else BlurR6_16(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+								}
+								else
+								{
+									if (blur_type==1) BlurR2_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+									else BlurR6_32(wptmp_V,wpdst_V,tmp_pitch_V,dst_pitch_V,tmp_height_V,tmp_row_size_V,cprocessH,cprocessV);
+								}
 							}
 						}
 					}
@@ -11166,7 +11693,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
 	  thresh=args[1].AsInt(0x80);
 	  blurt=args[3].AsInt(0);
-	  args[2].Defined() ? blur=args[2].AsInt(-1) : blur=((blurt==0) ? 2:3);
+	  args[2].Defined() ? blur=args[2].AsInt(-1) : blur=((blurt==0) ? 2:((blurt==1) ? 3:((blurt==4) ? 2:6)));
 	  depth=args[4].AsInt(16);
 	  args[6].Defined() ? depthC=args[6].AsInt(128) : depthC=(vi.Is444() ? depth:(depth>>1));
 	  args[8].Defined() ? blurV=args[8].AsInt(-1) : blurV=blur;
