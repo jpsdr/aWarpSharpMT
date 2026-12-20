@@ -20,6 +20,7 @@
 
 #include "./avs/minmax.h"
 #include "./aWarpSharp.h"
+#include "./aWarpSharp_AVX2.h"
 
 // For VS2010
 #ifndef _mm_undefined_si128
@@ -29,7 +30,7 @@
 #define myfree(ptr) if (ptr!=nullptr) { free(ptr); ptr=nullptr;}
 #define myAlignedFree(ptr) if (ptr!=nullptr) { _aligned_free(ptr); ptr=nullptr;}
 
-static bool aWarpSharp_Enable_SSE2,aWarpSharp_Enable_SSE41,aWarpSharp_Enable_AVX;
+static bool aWarpSharp_Enable_SSE2,aWarpSharp_Enable_SSE41,aWarpSharp_Enable_AVX,aWarpSharp_Enable_AVX2;
 
 static ThreadPoolInterface *poolInterface;
 
@@ -2693,6 +2694,9 @@ static int32_t Sobel_Orig_Row_Simd(T *o,const T *u,const T *m,const T *d,int32_t
 	const N wrap)
 {
 	typedef SobVec<T> S;
+
+	if (aWarpSharp_Enable_AVX2) x=AWS_SobelOrig_AVX2(o,u,m,d,x,w,thresh,pmax,wrap); // AVX2 file, then the end with SSE2
+
 	const typename S::V vt=S::set(thresh),vp=S::set(pmax),vw=S::set(wrap);
 
 	for( ; x+S::N+1<=w; x+=S::N)
@@ -3031,8 +3035,9 @@ static int32_t MarcV7_Row_Simd(T *d,const T *const *up,const T *const *dn,const 
 {
 	typedef MarcVec<T> M;
 	const int32_t wv=w-(w % M::N);
+	const int32_t x0=aWarpSharp_Enable_AVX2 ? AWS_MarcV7_AVX2(d,up,dn,mode,w):0; // AVX2 file, done on the first samples
 
-	for(int32_t x=0; x<wv; x+=M::N)
+	for(int32_t x=x0; x<wv; x+=M::N)
 	{
 		typename M::V q[7];
 
@@ -3050,8 +3055,9 @@ static int32_t MarcV2_Row_Simd(T *d,const T *a,const T *b,const T *c,const T *e,
 {
 	typedef MarcVec<T> M;
 	const int32_t wv=w-(w % M::N);
+	const int32_t x0=aWarpSharp_Enable_AVX2 ? AWS_MarcV2_AVX2(d,a,b,c,e,w):0; // AVX2 file, done on the first samples
 
-	for(int32_t x=0; x<wv; x+=M::N)
+	for(int32_t x=x0; x<wv; x+=M::N)
 	{
 		const typename M::V vc=M::ld(c+x);
 
@@ -3066,6 +3072,8 @@ template<typename T>
 static int32_t MarcH6_Row_Simd(T *d,const T *s,int32_t x,const int32_t w)
 {
 	typedef MarcVec<T> M;
+
+	if (aWarpSharp_Enable_AVX2) x=AWS_MarcH6_AVX2(d,s,x,w); // AVX2 file, then the end with SSE2
 
 	for( ; x+M::N+6<=w; x+=M::N)
 	{
@@ -3084,6 +3092,8 @@ template<typename T>
 static int32_t MarcH2_Row_Simd(T *d,const T *s,int32_t x,const int32_t w)
 {
 	typedef MarcVec<T> M;
+
+	if (aWarpSharp_Enable_AVX2) x=AWS_MarcH2_AVX2(d,s,x,w); // AVX2 file, then the end with SSE2
 
 	for( ; x+M::N+2<=w; x+=M::N)
 	{
@@ -11679,6 +11689,7 @@ AvisynthPluginInit3(IScriptEnvironment* env, const AVS_Linkage* const vectors)
   aWarpSharp_Enable_SSE2=(env->GetCPUFlags() & CPUF_SSE2)!=0;
   aWarpSharp_Enable_SSE41=(env->GetCPUFlags() & CPUF_SSE4_1)!=0;
   aWarpSharp_Enable_AVX=(env->GetCPUFlags() & CPUF_AVX)!=0;
+  aWarpSharp_Enable_AVX2=((env->GetCPUFlags() & CPUF_AVX2)!=0) && AWS_AVX2_Compiled();
 
   env->AddFunction("aWarpSharp2", "c[thresh]i[blur]i[type]i[depth]i[chroma]i[depthC]i[cplace]s[blurV]i[depthV]i[depthVC]i" \
 	  "[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mask]i[wmode]i", Create_aWarpSharp, (void*)0);

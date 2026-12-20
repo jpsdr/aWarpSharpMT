@@ -216,12 +216,15 @@ Changes (backported from Selur/aWarpSharpMT):
   - New types 2, 3 and 4 for aBlur and aWarpSharp2.
   - New parameter wmode for aWarp and aWarpSharp2.
   - aWarpSharp(original=true) works with any planar format, through the aWarpSharp2 code.
-  - The new code is written in C++ (no asm); the existing asm code paths are unchanged and
-    still used for the existing modes (8 bits and 16 bits, mask=0, wmode=0, types 0 and 1).
+  - The new code is written in C++ with intrinsics (no asm); the existing asm code paths are unchanged
+    and still used for the existing modes (8 bits and 16 bits, mask=0, wmode=0, types 0 and 1).
 
 Remaining limitations:
-  - The new code (float, mask=1, types 2-4, wmode=1) is plain C++, there is no SIMD
-    version of it yet, so it is slower than the asm paths.
+  - The new code (float, mask=1, types 2-4, wmode=1) is C++ with SSE2 intrinsics for the edge mask
+    (mask=1) and the blurs (types 2-4), and AVX2 (aWarpSharp_AVX2.cpp, needs Visual Studio 2013 or
+    later, otherwise it is not compiled and SSE2 is used) for the edge mask and the fast blurs
+    (types 3 and 4). The new warp (wmode=1) and the float versions of the old warp, mask and
+    blur (mask=0, types 0 and 1, wmode=0) are plain C++, no SIMD, so they are slower than the asm paths.
   - Built and tested with kernels compared to a reference implementation, but the
     integration (GetFrame, threadpool) of the new modes has only been compile-checked and
     has to be validated in Avisynth+ with a Visual Studio 2010 build.
