@@ -2745,7 +2745,8 @@ static void Sobel_Orig_Rows(const unsigned char *psrc,unsigned char *pdst,const 
 		if (w>1)
 		{
 			o[0]=(T)Sobel_Orig_Pixel<N>((N)u[0],(N)u[0],(N)u[1],(N)m[0],(N)m[1],(N)d[0],(N)d[0],(N)d[1],thresh,pmax,wrap);
-			x=Sobel_Orig_Row_Simd<T,N>(o,u,m,d,1,w,thresh,pmax,wrap);
+			if (aWarpSharp_Enable_SSE2) x=Sobel_Orig_Row_Simd<T,N>(o,u,m,d,1,w,thresh,pmax,wrap);
+			else x=1;
 		}
 		for( ; x<w; x++)
 		{
@@ -3158,7 +3159,7 @@ static void MarcBlur_H6_MT(const unsigned char *psrc,unsigned char *ptmp,const i
 
 			d[x]=(T)avg_n(a012,avg_n(a012,a3456));
 		}
-		x=MarcH6_Row_Simd<T>(d,s,x,w);
+		if (aWarpSharp_Enable_SSE2) x=MarcH6_Row_Simd<T>(d,s,x,w);
 		for( ; x<w; x++)
 		{
 			const N a12=avg_n(avg_n((N)s[max(0,x-1)],(N)s[min(wm1,x+1)]),avg_n((N)s[max(0,x-2)],(N)s[min(wm1,x+2)]));
@@ -3200,7 +3201,7 @@ static void MarcBlur_V7_MT(unsigned char *psrc,const unsigned char *ptmp,const i
 		}
 		int32_t x=0;
 
-		x=MarcV7_Row_Simd<T>(d,up,dn,mode,w);
+		if (aWarpSharp_Enable_SSE2) x=MarcV7_Row_Simd<T>(d,up,dn,mode,w);
 		for( ; x<w; x++)
 		{
 			N q[7];
@@ -3242,7 +3243,7 @@ static void MarcBlur_H2_MT(const unsigned char *psrc,unsigned char *ptmp,const i
 
 			d[x]=(T)avg_n(avg_n((N)s[x],avg_n(l1,r1)),avg_n(l2,r2));
 		}
-		x=MarcH2_Row_Simd<T>(d,s,x,w);
+		if (aWarpSharp_Enable_SSE2) x=MarcH2_Row_Simd<T>(d,s,x,w);
 		for( ; x<w; x++)
 		{
 			const N l1=(N)s[max(0,x-1)],r1=(N)s[min(wm1,x+1)];
@@ -3279,7 +3280,7 @@ static void MarcBlur_V2_MT(unsigned char *psrc,const unsigned char *ptmp,const i
 
 		int32_t x=0;
 
-		x=MarcV2_Row_Simd<T>(d,a,b,c,e,w);
+		if (aWarpSharp_Enable_SSE2) x=MarcV2_Row_Simd<T>(d,a,b,c,e,w);
 		for( ; x<w; x++)
 			d[x]=(T)avg_n(avg_n((N)c[x],avg_n((N)b[x],(N)c[x])),avg_n((N)a[x],(N)e[x]));
 	}
@@ -3430,12 +3431,13 @@ static void MarcBlur_HQ(unsigned char *psrc,const int32_t src_pitch,const int32_
 		T *c=(T *)(psrc+(ptrdiff_t)y*src_pitch);
 		const T *e=(const T *)(psrc+(ptrdiff_t)(y+2)*src_pitch);
 
-		int32_t x=Hq_Pass1(a,b,c,e,row,w);
+		int32_t x=(aWarpSharp_Enable_SSE2) ? Hq_Pass1(a,b,c,e,row,w):0;
 
 		for( ; x<w; x++) row[x]=(N)a[x]+4*(N)b[x]+10*(N)c[x]+(N)e[x];
 		row[-2]=row[-1]=row[0];
 		row[w]=row[w+1]=row[w-1];
-		x=Hq_Pass2(c,row,w);
+		if (aWarpSharp_Enable_SSE2) x=Hq_Pass2(c,row,w);
+		else x=0;
 		for( ; x<w; x++)
 			c[x]=(T)div256_n(N(row[x-2]+4*row[x-1]+6*row[x]+4*row[x+1]+row[x+2]));
 	}
