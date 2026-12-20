@@ -2645,13 +2645,13 @@ template<> struct SobVec<uint8_t>
 	typedef __m128i V;
 	enum { N=16 };
 	static AVS_FORCEINLINE V ld(const uint8_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
-	static AVS_FORCEINLINE void st(uint8_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE void st(uint8_t *p,const V &v) { _mm_storeu_si128((__m128i *)p,v); }
 	static AVS_FORCEINLINE V set(const int32_t v) { return(_mm_set1_epi8((char)v)); }
-	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu8(a,b)); }
-	static AVS_FORCEINLINE V absd(const V a,const V b) { return(_mm_or_si128(_mm_subs_epu8(a,b),_mm_subs_epu8(b,a))); }
-	static AVS_FORCEINLINE V wrapadd(const V a,const V b,const V wrap) { return(_mm_and_si128(_mm_add_epi8(a,b),wrap)); }
-	static AVS_FORCEINLINE V vmin(const V a,const V b) { return(_mm_min_epu8(a,b)); }
-	static AVS_FORCEINLINE V addmin(const V a,const V b,const V) { return(_mm_adds_epu8(a,b)); }
+	static AVS_FORCEINLINE V avg(const V &a,const V &b) { return(_mm_avg_epu8(a,b)); }
+	static AVS_FORCEINLINE V absd(const V &a,const V &b) { return(_mm_or_si128(_mm_subs_epu8(a,b),_mm_subs_epu8(b,a))); }
+	static AVS_FORCEINLINE V wrapadd(const V &a,const V &b,const V &wrap) { return(_mm_and_si128(_mm_add_epi8(a,b),wrap)); }
+	static AVS_FORCEINLINE V vmin(const V &a,const V &b) { return(_mm_min_epu8(a,b)); }
+	static AVS_FORCEINLINE V addmin(const V &a,const V &b,const V &) { return(_mm_adds_epu8(a,b)); }
 };
 
 template<> struct SobVec<uint16_t>
@@ -2659,13 +2659,13 @@ template<> struct SobVec<uint16_t>
 	typedef __m128i V;
 	enum { N=8 };
 	static AVS_FORCEINLINE V ld(const uint16_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
-	static AVS_FORCEINLINE void st(uint16_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE void st(uint16_t *p,const V &v) { _mm_storeu_si128((__m128i *)p,v); }
 	static AVS_FORCEINLINE V set(const int32_t v) { return(_mm_set1_epi16((short)v)); }
-	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu16(a,b)); }
-	static AVS_FORCEINLINE V absd(const V a,const V b) { return(_mm_or_si128(_mm_subs_epu16(a,b),_mm_subs_epu16(b,a))); }
-	static AVS_FORCEINLINE V wrapadd(const V a,const V b,const V wrap) { return(_mm_and_si128(_mm_add_epi16(a,b),wrap)); }
-	static AVS_FORCEINLINE V vmin(const V a,const V b) { return(_mm_sub_epi16(a,_mm_subs_epu16(a,b))); } // SSE2 min_epu16
-	static AVS_FORCEINLINE V addmin(const V a,const V b,const V pmax) { return(vmin(_mm_adds_epu16(a,b),pmax)); }
+	static AVS_FORCEINLINE V avg(const V &a,const V &b) { return(_mm_avg_epu16(a,b)); }
+	static AVS_FORCEINLINE V absd(const V &a,const V &b) { return(_mm_or_si128(_mm_subs_epu16(a,b),_mm_subs_epu16(b,a))); }
+	static AVS_FORCEINLINE V wrapadd(const V &a,const V &b,const V &wrap) { return(_mm_and_si128(_mm_add_epi16(a,b),wrap)); }
+	static AVS_FORCEINLINE V vmin(const V &a,const V &b) { return(_mm_sub_epi16(a,_mm_subs_epu16(a,b))); } // SSE2 min_epu16
+	static AVS_FORCEINLINE V addmin(const V &a,const V &b,const V &pmax) { return(vmin(_mm_adds_epu16(a,b),pmax)); }
 };
 
 template<> struct SobVec<float>
@@ -2673,18 +2673,18 @@ template<> struct SobVec<float>
 	typedef __m128 V;
 	enum { N=4 };
 	static AVS_FORCEINLINE V ld(const float *p) { return(_mm_loadu_ps(p)); }
-	static AVS_FORCEINLINE void st(float *p,const V v) { _mm_storeu_ps(p,v); }
+	static AVS_FORCEINLINE void st(float *p,const V &v) { _mm_storeu_ps(p,v); }
 	static AVS_FORCEINLINE V set(const float v) { return(_mm_set1_ps(v)); }
-	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_mul_ps(_mm_add_ps(a,b),_mm_set1_ps(0.5f))); }
-	static AVS_FORCEINLINE V absd(const V a,const V b) { return(_mm_andnot_ps(_mm_set1_ps(-0.0f),_mm_sub_ps(a,b))); }
-	static AVS_FORCEINLINE V wrapadd(const V a,const V b,const V wrap)
+	static AVS_FORCEINLINE V avg(const V &a,const V &b) { return(_mm_mul_ps(_mm_add_ps(a,b),_mm_set1_ps(0.5f))); }
+	static AVS_FORCEINLINE V absd(const V &a,const V &b) { return(_mm_andnot_ps(_mm_set1_ps(-0.0f),_mm_sub_ps(a,b))); }
+	static AVS_FORCEINLINE V wrapadd(const V &a,const V &b,const V &wrap)
 	{
 		const V s=_mm_add_ps(a,b);
 
 		return(_mm_sub_ps(s,_mm_and_ps(_mm_cmpge_ps(s,wrap),wrap)));
 	}
-	static AVS_FORCEINLINE V vmin(const V a,const V b) { return(_mm_min_ps(a,b)); }
-	static AVS_FORCEINLINE V addmin(const V a,const V b,const V pmax) { return(_mm_min_ps(_mm_add_ps(a,b),pmax)); }
+	static AVS_FORCEINLINE V vmin(const V &a,const V &b) { return(_mm_min_ps(a,b)); }
+	static AVS_FORCEINLINE V addmin(const V &a,const V &b,const V &pmax) { return(_mm_min_ps(_mm_add_ps(a,b),pmax)); }
 };
 
 // Columns x, x+N... while the neighbours x-1 and x+N are inside the row. Returns the next x.
@@ -2992,8 +2992,8 @@ template<> struct MarcVec<uint8_t>
 	typedef __m128i V;
 	enum { N=16 };
 	static AVS_FORCEINLINE V ld(const uint8_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
-	static AVS_FORCEINLINE void st(uint8_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
-	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu8(a,b)); }
+	static AVS_FORCEINLINE void st(uint8_t *p,const V &v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE V avg(const V &a,const V &b) { return(_mm_avg_epu8(a,b)); }
 };
 
 template<> struct MarcVec<uint16_t>
@@ -3001,8 +3001,8 @@ template<> struct MarcVec<uint16_t>
 	typedef __m128i V;
 	enum { N=8 };
 	static AVS_FORCEINLINE V ld(const uint16_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
-	static AVS_FORCEINLINE void st(uint16_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
-	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu16(a,b)); }
+	static AVS_FORCEINLINE void st(uint16_t *p,const V &v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE V avg(const V &a,const V &b) { return(_mm_avg_epu16(a,b)); }
 };
 
 template<> struct MarcVec<float>
@@ -3010,8 +3010,8 @@ template<> struct MarcVec<float>
 	typedef __m128 V;
 	enum { N=4 };
 	static AVS_FORCEINLINE V ld(const float *p) { return(_mm_loadu_ps(p)); }
-	static AVS_FORCEINLINE void st(float *p,const V v) { _mm_storeu_ps(p,v); }
-	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_mul_ps(_mm_add_ps(a,b),_mm_set1_ps(0.5f))); }
+	static AVS_FORCEINLINE void st(float *p,const V &v) { _mm_storeu_ps(p,v); }
+	static AVS_FORCEINLINE V avg(const V &a,const V &b) { return(_mm_mul_ps(_mm_add_ps(a,b),_mm_set1_ps(0.5f))); }
 };
 
 // Same tree as Marc_Blur7.
@@ -3275,7 +3275,7 @@ static AVS_FORCEINLINE void Hq_Ld8(const uint16_t *p,__m128i &lo,__m128i &hi)
 }
 
 // a+4*b+10*c+e on 4 lanes of 32 bits.
-static AVS_FORCEINLINE __m128i Hq_P1(const __m128i a,const __m128i b,const __m128i c,const __m128i e)
+static AVS_FORCEINLINE __m128i Hq_P1(const __m128i &a,const __m128i &b,const __m128i &c,const __m128i &e)
 {
 	return(_mm_add_epi32(_mm_add_epi32(_mm_add_epi32(a,_mm_slli_epi32(b,2)),_mm_add_epi32(_mm_slli_epi32(c,3),_mm_slli_epi32(c,1))),e));
 }
