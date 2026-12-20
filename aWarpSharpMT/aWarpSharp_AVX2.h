@@ -9,8 +9,6 @@
 
 #include <stdint.h>
 
-bool AWS_AVX2_Compiled(void);
-
 // Fast MarcFD blurs. Vertical, one row: up[0..6] and dn[0..6] are the rows around the centre, mode as in the
 // vertical step of type 4 (0: rows below, 1: average of above and below, 2: rows above).
 int32_t AWS_MarcV7_AVX2(uint8_t *d,const uint8_t *const *up,const uint8_t *const *dn,const int32_t mode,const int32_t w);

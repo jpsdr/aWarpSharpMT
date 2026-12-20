@@ -14,13 +14,21 @@
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU General Public License for more details.
 
+// VS 2013
+#if _MSC_VER >= 1800
+#define AVX2_BUILD_POSSIBLE
+#endif
+
 #include <emmintrin.h>
 #include <smmintrin.h>
 #include <immintrin.h> // _mm_undefined
 
 #include "./avs/minmax.h"
 #include "./aWarpSharp.h"
+
+#ifdef AVX2_BUILD_POSSIBLE
 #include "./aWarpSharp_AVX2.h"
+#endif
 
 // For VS2010
 #ifndef _mm_undefined_si128
@@ -2695,7 +2703,9 @@ static int32_t Sobel_Orig_Row_Simd(T *o,const T *u,const T *m,const T *d,int32_t
 {
 	typedef SobVec<T> S;
 
+#ifdef AVX2_BUILD_POSSIBLE
 	if (aWarpSharp_Enable_AVX2) x=AWS_SobelOrig_AVX2(o,u,m,d,x,w,thresh,pmax,wrap); // AVX2 file, then the end with SSE2
+#endif
 
 	const typename S::V vt=S::set(thresh),vp=S::set(pmax),vw=S::set(wrap);
 
@@ -3035,7 +3045,11 @@ static int32_t MarcV7_Row_Simd(T *d,const T *const *up,const T *const *dn,const 
 {
 	typedef MarcVec<T> M;
 	const int32_t wv=w-(w % M::N);
+#ifdef AVX2_BUILD_POSSIBLE
 	const int32_t x0=aWarpSharp_Enable_AVX2 ? AWS_MarcV7_AVX2(d,up,dn,mode,w):0; // AVX2 file, done on the first samples
+#else
+	const int32_t x0=0; // AVX2 file, done on the first samples
+#endif
 
 	for(int32_t x=x0; x<wv; x+=M::N)
 	{
@@ -3055,7 +3069,11 @@ static int32_t MarcV2_Row_Simd(T *d,const T *a,const T *b,const T *c,const T *e,
 {
 	typedef MarcVec<T> M;
 	const int32_t wv=w-(w % M::N);
+#ifdef AVX2_BUILD_POSSIBLE
 	const int32_t x0=aWarpSharp_Enable_AVX2 ? AWS_MarcV2_AVX2(d,a,b,c,e,w):0; // AVX2 file, done on the first samples
+#else
+	const int32_t x0=0;
+#endif
 
 	for(int32_t x=x0; x<wv; x+=M::N)
 	{
@@ -3073,7 +3091,9 @@ static int32_t MarcH6_Row_Simd(T *d,const T *s,int32_t x,const int32_t w)
 {
 	typedef MarcVec<T> M;
 
+#ifdef AVX2_BUILD_POSSIBLE
 	if (aWarpSharp_Enable_AVX2) x=AWS_MarcH6_AVX2(d,s,x,w); // AVX2 file, then the end with SSE2
+#endif
 
 	for( ; x+M::N+6<=w; x+=M::N)
 	{
@@ -3093,7 +3113,9 @@ static int32_t MarcH2_Row_Simd(T *d,const T *s,int32_t x,const int32_t w)
 {
 	typedef MarcVec<T> M;
 
+#ifdef AVX2_BUILD_POSSIBLE
 	if (aWarpSharp_Enable_AVX2) x=AWS_MarcH2_AVX2(d,s,x,w); // AVX2 file, then the end with SSE2
+#endif
 
 	for( ; x+M::N+2<=w; x+=M::N)
 	{
@@ -11689,7 +11711,10 @@ AvisynthPluginInit3(IScriptEnvironment* env, const AVS_Linkage* const vectors)
   aWarpSharp_Enable_SSE2=(env->GetCPUFlags() & CPUF_SSE2)!=0;
   aWarpSharp_Enable_SSE41=(env->GetCPUFlags() & CPUF_SSE4_1)!=0;
   aWarpSharp_Enable_AVX=(env->GetCPUFlags() & CPUF_AVX)!=0;
-  aWarpSharp_Enable_AVX2=((env->GetCPUFlags() & CPUF_AVX2)!=0) && AWS_AVX2_Compiled();
+  aWarpSharp_Enable_AVX2=false;
+#ifdef AVX2_BUILD_POSSIBLE
+  aWarpSharp_Enable_AVX2=((env->GetCPUFlags() & CPUF_AVX2)!=0);
+#endif
 
   env->AddFunction("aWarpSharp2", "c[thresh]i[blur]i[type]i[depth]i[chroma]i[depthC]i[cplace]s[blurV]i[depthV]i[depthVC]i" \
 	  "[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mask]i[wmode]i", Create_aWarpSharp, (void*)0);

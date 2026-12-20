@@ -2,45 +2,19 @@
 // Same operations as the C and SSE2 code of aWarpSharp.cpp (same tree of averages, saturated additions...),
 // so the results are identical.
 
+// VS 2013
+#if _MSC_VER >= 1800
+
 #include "./aWarpSharp_AVX2.h"
 
-#if (defined(_MSC_VER) && (_MSC_VER>=1800)) || defined(__AVX2__)
-#define AWS_HAS_AVX2 1
 #include <immintrin.h>
 #include <string.h>
-#endif
-
-#ifndef AWS_HAS_AVX2
-
-bool AWS_AVX2_Compiled(void) { return(false); }
-
-// Never called (AWS_AVX2_Compiled() is false), they only have to exist for the link.
-#define AWS_STUB_V7(T) int32_t AWS_MarcV7_AVX2(T *,const T *const *,const T *const *,const int32_t,const int32_t) { return(0); }
-#define AWS_STUB_V2(T) int32_t AWS_MarcV2_AVX2(T *,const T *,const T *,const T *,const T *,const int32_t) { return(0); }
-#define AWS_STUB_H(T) \
-	int32_t AWS_MarcH6_AVX2(T *,const T *,int32_t x,const int32_t) { return(x); } \
-	int32_t AWS_MarcH2_AVX2(T *,const T *,int32_t x,const int32_t) { return(x); }
-
-AWS_STUB_V7(uint8_t) AWS_STUB_V7(uint16_t) AWS_STUB_V7(float)
-AWS_STUB_V2(uint8_t) AWS_STUB_V2(uint16_t) AWS_STUB_V2(float)
-AWS_STUB_H(uint8_t) AWS_STUB_H(uint16_t) AWS_STUB_H(float)
-
-int32_t AWS_SobelOrig_AVX2(uint8_t *,const uint8_t *,const uint8_t *,const uint8_t *,int32_t x,const int32_t,
-	const int32_t,const int32_t,const int32_t) { return(x); }
-int32_t AWS_SobelOrig_AVX2(uint16_t *,const uint16_t *,const uint16_t *,const uint16_t *,int32_t x,const int32_t,
-	const int32_t,const int32_t,const int32_t) { return(x); }
-int32_t AWS_SobelOrig_AVX2(float *,const float *,const float *,const float *,int32_t x,const int32_t,
-	const float,const float,const float) { return(x); }
-
-#else
 
 #ifdef _MSC_VER
 #define AWS_INLINE __forceinline
 #else
 #define AWS_INLINE inline __attribute__((always_inline))
 #endif
-
-bool AWS_AVX2_Compiled(void) { return(true); }
 
 // The vectors are passed by reference (Visual Studio refuses them by value on x86).
 template<typename T> struct AWSVec;
