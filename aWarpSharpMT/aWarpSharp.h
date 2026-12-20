@@ -59,7 +59,7 @@ public:
 	aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_type, int _depth, int _chroma, int _depthC, 
 		bool _cplace_mpeg2_flag, int _blur_levelV, int _depthV, int _depthVC, int _blur_levelC, int _blur_levelVC,
 		int _threshC,bool _original, int _original_depth, bool _original_show, int _original_bm,
-		int _mask,uint8_t _threads,bool _sleep, bool negativePrefetch, bool _avsp, IScriptEnvironment *env);
+		int _mask,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch, bool _avsp, IScriptEnvironment *env);
 	virtual ~aWarpSharp();
 
 	PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment *env);
@@ -77,6 +77,7 @@ private:
 	bool original,original_show;
 	int original_depth,original_bm;
 	int mask; // 0: SEt mask, 1: MarcFD mask
+	int wmode; // 0: SEt warp, 1: MarcFD warp
 
 	bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;
 	uint8_t pixelsize; // AVS16
