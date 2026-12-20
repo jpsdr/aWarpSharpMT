@@ -137,627 +137,12 @@ __declspec(align(16)) static const unsigned char dq0toF[0x10]={0,1,2,3,4,5,6,7,8
 
 
 // ***************************************
-// Code for original aWarpSharp - Begin
+// Helpers
 // ***************************************
 
 static AVS_FORCEINLINE int32_t avg(int32_t a, int32_t b) { return((a+b+1)/2); }
 static AVS_FORCEINLINE int32_t floor_div(int32_t x, int32_t d) { return((x>=0) ? x/d : -((-x+d-1)/d)); }
 
-static AVS_FORCEINLINE int32_t sample(const unsigned char *src,int32_t x,int32_t y,int32_t wm1,int32_t hm1,int32_t pitch)
-{
-	return(src[static_cast<ptrdiff_t>(clamp(y,0,hm1))*pitch+clamp(x,0,wm1)]);
-}
-
-static AVS_FORCEINLINE int32_t blur_value(const int32_t q[7])
-{
-  const int32_t outer=avg(avg(q[6],q[5]),avg(q[4],q[3]));
-  const int32_t inner=avg(avg(q[2],q[1]),q[0]);
-
-  return(avg(avg(outer,inner),inner));
-}
-
-
-// The original writes each completed row back before reading the next.
-// Therefore this stage must run serially, in ascending row order.
-// The problem of not MT is that srcp8=dstp8 when called.
-static void orig_BlurHQ_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,const int32_t dst_pitch,
-	const int32_t width,const int32_t height)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	const int32_t hm2=height-2;
-	unsigned char *dst=dstp8;
-	std::vector<int> row(width);
-	
-	dst+=2*dst_pitch;
-	
-	for (int32_t y=2; y<hm2; y++)
-	{
-		const int32_t ym2=y-2;
-		const int32_t ym1=y-1;
-		const int32_t yp2=y+2;
-
-		for (int32_t x=0; x<width; x++)
-			row[x]=sample(srcp8,x,ym2,wm1,hm1,src_pitch)+4*sample(srcp8,x,ym1,wm1,hm1,src_pitch)
-				+10*sample(srcp8,x,y,wm1,hm1,src_pitch)+sample(srcp8,x,yp2,wm1,hm1,src_pitch);
-
-		for (int32_t x=0; x<width; x++)
-			dst[x] = static_cast<unsigned char>((row[max(0,x-2)]+4*row[max(0,x-1)]+6*row[x]+4*row[min(wm1,x+1)]+row[min(wm1,x+2)]+64)/256);
-			
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_Sobel_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height,int threshold)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-
-	for (int32_t y=0; y<height; y++)
-	{
-		const int32_t ym1=y-1;
-		const int32_t yp1=y+1;
-
-		for (int32_t x=0; x<width; x++)
-		{
-			const int32_t xm1=x-1;
-			const int32_t xp1=x+1;
-
-			const int tl=sample(srcp8,xm1,ym1,wm1,hm1,src_pitch),tr=sample(srcp8,xp1,ym1,wm1,hm1,src_pitch);
-			const int bl=sample(srcp8,xm1,yp1,wm1,hm1,src_pitch),br=sample(srcp8,xp1,yp1,wm1,hm1,src_pitch);
-			const int top=avg(tl,tr), bottom = avg(bl,br);
-			const int v=abs(avg(sample(srcp8,x,ym1,wm1,hm1,src_pitch),top)-avg(sample(srcp8,x,yp1,wm1,hm1,src_pitch),bottom));
-			// MM4/MM7 were overwritten by the vertical part in the original.
-			const int h=abs(avg(sample(srcp8,xm1,y,wm1,hm1,src_pitch),avg(tl,bl))-
-				avg(sample(srcp8,xp1,y,wm1,hm1,src_pitch),avg(top,bottom)));
-			const int sum=(h+v)&255; // Original PADDB, not PADDUSB.
-			int edge=min(255,min(255,2*sum)+sum);
-
-			edge=min(255,edge+abs(h-v));
-			edge=min(255,min(255,2*edge)+edge);
-			dst[x]=static_cast<unsigned char>(min(edge,threshold));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_Sobel_MT_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height,int threshold,const int32_t ymin,const int32_t ymax)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-
-	dst+=ymin*dst_pitch;
-
-	for (int32_t y=ymin; y<ymax; y++)
-	{
-		const int32_t ym1=y-1;
-		const int32_t yp1=y+1;
-
-		for (int32_t x=0; x<width; x++)
-		{
-			const int32_t xm1=x-1;
-			const int32_t xp1=x+1;
-
-			const int tl=sample(srcp8,xm1,ym1,wm1,hm1,src_pitch),tr=sample(srcp8,xp1,ym1,wm1,hm1,src_pitch);
-			const int bl=sample(srcp8,xm1,yp1,wm1,hm1,src_pitch),br=sample(srcp8,xp1,yp1,wm1,hm1,src_pitch);
-			const int top=avg(tl,tr),bottom=avg(bl,br);
-			const int v=abs(avg(sample(srcp8,x,ym1,wm1,hm1,src_pitch),top)-avg(sample(srcp8,x,yp1,wm1,hm1,src_pitch),bottom));
-			// MM4/MM7 were overwritten by the vertical part in the original.
-			const int h=abs(avg(sample(srcp8,xm1,y,wm1,hm1,src_pitch),avg(tl,bl))-
-				avg(sample(srcp8,xp1,y,wm1,hm1,src_pitch),avg(top,bottom)));
-			const int sum=(h+v)&255; // Original PADDB, not PADDUSB.
-			int edge=min(255,min(255,2*sum)+sum);
-
-			edge=min(255,edge+abs(h-v));
-			edge=min(255,min(255,2*edge)+edge);
-			dst[x]=static_cast<unsigned char>(min(edge,threshold));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_BlurH_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-
-	for (int32_t y=0; y<height; y++)
-	{
-		for (int32_t x=0; x<width; x++)
-		{
-			int q[7];
-			
-			q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-			for (int32_t k=1; k<=6; k++)
-				q[k]=avg(sample(srcp8,x-k,y,wm1,hm1,src_pitch),sample(srcp8,x+k,y,wm1,hm1,src_pitch));
-
-			dst[x]=static_cast<unsigned char>(blur_value(q));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_BlurH_MT_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height,const int32_t ymin,const int32_t ymax)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-
-	dst+=ymin*dst_pitch;
-
-	for (int32_t y=ymin; y<ymax; y++)
-	{
-		for (int32_t x=0; x<width; x++)
-		{
-			int q[7];
-			
-			q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-			for (int32_t k=1; k<=6; k++)
-				q[k]=avg(sample(srcp8,x-k,y,wm1,hm1,src_pitch),sample(srcp8,x+k,y,wm1,hm1,src_pitch));
-
-			dst[x]=static_cast<unsigned char>(blur_value(q));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_BlurV_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-	int32_t y0,y1;
-
-	y0=0; y1=min(height,6);
-	
-	for (int32_t y=y0; y<y1; y++)
-	{
-		for (int32_t x=0; x<width; x++)
-		{
-			int q[7];
-			
-			q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-			for (int32_t k=1; k<=6; k++)
-				q[k]=sample(srcp8,x,y+k,wm1,hm1,src_pitch);
-
-			dst[x]=static_cast<unsigned char>(blur_value(q));
-		}
-
-		dst+=dst_pitch;
-	}
-	
-	if ((height-6)>6)
-	{
-		y0=6; y1=height-6;
-		
-		dst=dstp8+y0*dst_pitch;
-
-		for (int32_t y=y0; y<y1; y++)
-		{
-			for (int32_t x=0; x<width; x++)
-			{
-				int q[7];
-			
-				q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-				for (int32_t k=1; k<=6; k++)
-					q[k]=avg(sample(srcp8,x,y-k,wm1,hm1,src_pitch),sample(srcp8,x,y+k,wm1,hm1,src_pitch));
-
-				dst[x]=static_cast<unsigned char>(blur_value(q));
-			}
-
-			dst+=dst_pitch;
-		}
-	}
-
-	if (height>6)
-	{
-		y0=height-6; y1=height;
-		
-		dst=dstp8+y0*dst_pitch;
-
-		for (int32_t y=y0; y<y1; y++)
-		{
-			for (int32_t x=0; x<width; x++)
-			{
-				int q[7];
-			
-				q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-				for (int32_t k=1; k<=6; k++)
-					q[k]=sample(srcp8,x,y-k,wm1,hm1,src_pitch);
-
-				dst[x]=static_cast<unsigned char>(blur_value(q));
-			}
-
-			dst+=dst_pitch;
-		}
-	}
-}
-
-
-static void orig_BlurV_MT_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height,const int32_t ymin,const int32_t ymax)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-	int32_t y0,y1;
-
-	if (ymin<6)
-	{
-		y0=ymin; y1=min(ymax,6);
-		
-		dst=dstp8+y0*dst_pitch;
-	
-		for (int32_t y=y0; y<y1; y++)
-		{
-			for (int32_t x=0; x<width; x++)
-			{
-				int q[7];
-			
-				q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-				for (int32_t k=1; k<=6; k++)
-					q[k]=sample(srcp8,x,y+k,wm1,hm1,src_pitch);
-
-				dst[x]=static_cast<unsigned char>(blur_value(q));
-			}
-
-			dst+=dst_pitch;
-		}
-	}
-	
-	if ((ymax>=6) && ((height-6)>6))
-	{
-		y0=max(6,ymin); y1=min(height-6,ymax);
-		
-		dst=dstp8+y0*dst_pitch;
-
-		for (int32_t y=y0; y<y1; y++)
-		{
-			for (int32_t x=0; x<width; x++)
-			{
-				int q[7];
-			
-				q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-				for (int32_t k=1; k<=6; k++)
-					q[k]=avg(sample(srcp8,x,y-k,wm1,hm1,src_pitch),sample(srcp8,x,y+k,wm1,hm1,src_pitch));
-
-				dst[x]=static_cast<unsigned char>(blur_value(q));
-			}
-
-			dst+=dst_pitch;
-		}
-	}
-	
-	if ((ymax>=(height-6)) && (height>6))
-	{
-		y0=max(ymin,height-6); y1=min(ymax,height);
-		
-		dst=dstp8+y0*dst_pitch;
-
-		for (int32_t y=y0; y<y1; y++)
-		{
-			for (int32_t x=0; x<width; x++)
-			{
-				int q[7];
-			
-				q[0]=sample(srcp8,x,y,wm1,hm1,src_pitch);
-				for (int32_t k=1; k<=6; k++)
-					q[k]=sample(srcp8,x,y-k,wm1,hm1,src_pitch);
-
-				dst[x]=static_cast<unsigned char>(blur_value(q));
-			}
-
-			dst+=dst_pitch;
-		}
-	}
-}
-
-
-static void orig_BlurH2_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-
-	for (int32_t y=0; y<height; y++)
-	{
-		for (int32_t x=0; x<width; x++)
-		{
-			dst[x]=static_cast<unsigned char>(avg(
-				avg(sample(srcp8,x,y,wm1,hm1,src_pitch),avg(sample(srcp8,x-1,y,wm1,hm1,src_pitch),sample(srcp8,x+1,y,wm1,hm1,src_pitch))),
-				avg(sample(srcp8,x-2,y,wm1,hm1,src_pitch),sample(srcp8,x+2,y,wm1,hm1,src_pitch))));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_BlurH2_MT_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height,const int32_t ymin,const int32_t ymax)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	unsigned char *dst=dstp8;
-
-	dst+=ymin*dst_pitch;
-
-	for (int32_t y=ymin; y<ymax; y++)
-	{
-		for (int32_t x=0; x<width; x++)
-		{
-			dst[x]=static_cast<unsigned char>(avg(
-				avg(sample(srcp8,x,y,wm1,hm1,src_pitch),avg(sample(srcp8,x-1,y,wm1,hm1,src_pitch),sample(srcp8,x+1,y,wm1,hm1,src_pitch))),
-				avg(sample(srcp8,x-2,y,wm1,hm1,src_pitch),sample(srcp8,x+2,y,wm1,hm1,src_pitch))));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_BlurV2_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	const int32_t hm2=height-2;
-	unsigned char *dst=dstp8;
-
-	if (height<4) return;
-	
-	dst+=dst_pitch*2;
-	
-	for (int32_t y=2; y<hm2; y++)
-	{
-		const int32_t ym2=y-2;
-		const int32_t ym1=y-1;
-		const int32_t yp2=y+2;
-
-		for (int32_t x=0; x<width; x++)
-		{
-			// Both MM3 and MM4 load the center row, not center and next row.
-			dst[x] = static_cast<unsigned char>(avg(
-				avg(sample(srcp8,x,y,wm1,hm1,src_pitch),avg(sample(srcp8,x,ym1,wm1,hm1,src_pitch),sample(srcp8,x,y,wm1,hm1,src_pitch))),
-				avg(sample(srcp8,x,ym2,wm1,hm1,src_pitch),sample(srcp8,x,yp2,wm1,hm1,src_pitch))));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_BlurV2_MT_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height,const int32_t ymin,const int32_t ymax)
-{
-	const int32_t wm1=width-1;
-	const int32_t hm1=height-1;
-	const int32_t hm2=height-2;
-	unsigned char *dst=dstp8;
-	int32_t y0,y1;
-
-	if (height<4) return;
-	
-	y0=max(2,ymin);
-	y1=min(ymax,height-2);
-
-	dst+=y0*dst_pitch;
-
-	for (int32_t y=y0; y<y1; y++)
-	{
-		const int32_t ym2=y-2;
-		const int32_t ym1=y-1;
-		const int32_t yp2=y+2;
-
-		for (int32_t x=0; x<width; x++)
-		{
-			// Both MM3 and MM4 load the center row, not center and next row.
-			dst[x] = static_cast<unsigned char>(avg(
-				avg(sample(srcp8,x,y,wm1,hm1,src_pitch),avg(sample(srcp8,x,ym1,wm1,hm1,src_pitch),sample(srcp8,x,y,wm1,hm1,src_pitch))),
-				avg(sample(srcp8,x,ym2,wm1,hm1,src_pitch),sample(srcp8,x,yp2,wm1,hm1,src_pitch))));
-		}
-
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_Guide_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height)
-{
-	const unsigned char *src=srcp8;
-	unsigned char *dst=dstp8;
-	const int32_t src_pitch2=src_pitch*2;
-
-	for (int32_t y=0; y<height; y++)
-	{
-		const unsigned char *a=src;
-		const unsigned char *b=a+src_pitch;
-		
-		// YV12: rounded horizontal pairs first, then rounded vertical pair.
-		for (int32_t x=0; x<width; x++)
-		{
-			dst[x]=static_cast<unsigned char>(avg(avg(a[0],a[1]),avg(b[0],b[1])));
-
-			a+=2;
-			b+=2;
-		}
-		
-		src+=src_pitch2;
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_Guide_MT_c(const unsigned char *srcp8,unsigned char *dstp8,const int32_t src_pitch,
-	const int32_t dst_pitch,const int32_t width,const int32_t height,const int32_t ymin,const int32_t ymax)
-{
-	const unsigned char *src=srcp8;
-	unsigned char *dst=dstp8;
-	const int32_t src_pitch2=src_pitch*2;
-
-	src+=ymin*src_pitch2;
-	dst+=ymin*dst_pitch;
-
-	for (int32_t y=ymin; y<ymax; y++)
-	{
-		const unsigned char *a=src;
-		const unsigned char *b=a+src_pitch;
-		
-		// YV12: rounded horizontal pairs first, then rounded vertical pair.
-		for (int32_t x=0; x<width; x++)
-		{
-			dst[x]=static_cast<unsigned char>(avg(avg(a[0],a[1]),avg(b[0],b[1])));
-
-			a+=2;
-			b+=2;
-		}
-		
-		src+=src_pitch2;
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_Warp_c(const unsigned char *srcp8,const unsigned char *edgep8,unsigned char *dstp8,const int32_t src_pitch,
-  const int32_t edge_pitch,const int32_t dst_pitch,const int32_t width,const int32_t height,int depth)
-{
-	const int32_t wm1=width-1;
-	const unsigned char *above=edgep8,*below=edgep8;
-	unsigned char *dst=dstp8;
-	
-	below+=(edge_pitch*2);
-	
-	for (int32_t y=0; y<height; y++)
-	{
-		if ((y==0) || (y==(height-1)))
-		{
-			memcpy(dst,srcp8+static_cast<ptrdiff_t>(y)*src_pitch,width);
-
-			dst+=dst_pitch;
-			continue;
-		}
-
-		for (int x=0; x<width; x++)
-		{
-			const int gx=above[max(0,x-1)]-above[min(wm1,x+1)];
-			const int gy=above[x]-below[x];
-			
-			// PMULHW followed by PADDSW, preserving fractional legacy depth.
-			const int dx=clamp(2*floor_div(gx*128*depth,65536),-32768,32767);
-			
-			int dy=clamp(2*floor_div(gy*128*depth,65536),-32768,32767);
-			
-			dy=clamp(dy,max(-y*256,-16384),min((height-1-y)*256-1,16384));
-			
-			const int ix=floor_div(dx,256),iy=floor_div(dy,256);
-			int sx=x+ix,sy=y+iy;
-			int fx=dx-ix*256;
-			const int fy=dy-iy*256;
-
-			// The original could read outside a row. Use a defined edge extension.
-			if ((sx<0) || (sx>=wm1)) { sx=clamp(sx,0,wm1); fx=0; }
-			
-			const int sx1 = min(sx+1,wm1);
-			const unsigned char *a=srcp8+static_cast<ptrdiff_t>(sy)*src_pitch;
-			const unsigned char *b=a+src_pitch;
-			const int top=(a[sx]*(256-fx)+a[sx1]*fx+128)/256;
-			const int bottom=(b[sx]*(256-fx)+b[sx1]*fx+128)/256;
-
-			dst[x]=static_cast<unsigned char>((top*(256-fy)+bottom*fy+128)/256);
-		}
-		
-		above+=edge_pitch;
-		below+=edge_pitch;
-		dst+=dst_pitch;
-	}
-}
-
-
-static void orig_Warp_MT_c(const unsigned char *srcp8,const unsigned char *edgep8,unsigned char *dstp8,const int32_t src_pitch,
-  const int32_t edge_pitch,const int32_t dst_pitch,const int32_t width,const int32_t height,int depth,
-  const int32_t ymin,const int32_t ymax)
-{
-	const int32_t wm1=width-1;
-	const unsigned char *above=edgep8,*below=edgep8;
-	unsigned char *dst=dstp8;
-	
-	below+=edge_pitch*2;
-	dst+=ymin*dst_pitch;
-	
-	if (ymin>0)
-	{
-		above+=(ymin-1)*edge_pitch;
-		below+=(ymin-1)*edge_pitch;
-	}
-	
-	for (int32_t y=ymin; y<ymax; y++)
-	{
-		if ((y==0) || (y==(height-1)))
-		{
-			memcpy(dst,srcp8+static_cast<ptrdiff_t>(y)*src_pitch,width);
-
-			dst+=dst_pitch;
-			continue;
-		}
-
-		for (int x=0; x<width; x++)
-		{
-			const int gx=above[max(0,x-1)]-above[min(wm1,x+1)];
-			const int gy=above[x]-below[x];
-			
-			// PMULHW followed by PADDSW, preserving fractional legacy depth.
-			const int dx=clamp(2*floor_div(gx*128*depth,65536),-32768,32767);
-			
-			int dy=clamp(2*floor_div(gy*128*depth,65536),-32768,32767);
-			
-			dy=clamp(dy,max(-y*256,-16384),min((height-1-y)*256-1,16384));
-			
-			const int ix=floor_div(dx,256),iy=floor_div(dy,256);
-			int sx=x+ix,sy=y+iy;
-			int fx=dx-ix*256;
-			const int fy=dy-iy*256;
-
-			// The original could read outside a row. Use a defined edge extension.
-			if ((sx<0) || (sx>=wm1)) { sx=clamp(sx,0,wm1); fx=0; }
-			
-			const int sx1=min(sx+1,wm1);
-			const unsigned char *a=srcp8+static_cast<ptrdiff_t>(sy)*src_pitch;
-			const unsigned char *b=a+src_pitch;
-			const int top=(a[sx]*(256-fx)+a[sx1]*fx+128)/256;
-			const int bottom=(b[sx]*(256-fx)+b[sx1]*fx+128)/256;
-
-			dst[x]=static_cast<unsigned char>((top*(256-fy)+bottom*fy+128)/256);
-		}
-		
-		above+=edge_pitch;
-		below+=edge_pitch;
-		dst+=dst_pitch;
-	}
-}
-
-
-// ***************************************
-// Code for original aWarpSharp - End
-// ***************************************
 
 
 // warp0: SMAGL is 0
@@ -2506,20 +1891,20 @@ static void MarcWarp_32_MT(const unsigned char *srcp8,const unsigned char *edgep
 
 
 // Warp of the original aWarpSharp of a whole plane (single thread), row_size in bytes. depth and depthV are on the
-// scale of aWarpSharp2 (multiplied by 256 here).
+// scale of MarcFD (aWarpSharp2 depth multiplied by 256).
 static void MarcWarp_Plane(const unsigned char *psrc,const unsigned char *pedg,unsigned char *pdst,const int32_t src_pitch,
 	const int32_t edg_pitch,const int32_t dst_pitch,const int32_t dst_row_size,const int32_t dst_height,const int depth,
 	const int depthV,const uint8_t pixelsize,const uint8_t bits_per_pixel)
 {
 	if (pixelsize==1)
-		MarcWarp_MT<uint8_t>(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size,dst_height,depth*256,depthV*256,8,0,dst_height);
+		MarcWarp_MT<uint8_t>(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size,dst_height,depth,depthV,8,0,dst_height);
 	else
 	{
 		if (pixelsize==2)
-			MarcWarp_MT<uint16_t>(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size >> 1,dst_height,depth*256,depthV*256,
+			MarcWarp_MT<uint16_t>(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size >> 1,dst_height,depth,depthV,
 				bits_per_pixel,0,dst_height);
 		else
-			MarcWarp_32_MT(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size >> 2,dst_height,depth*256,depthV*256,0,dst_height);
+			MarcWarp_32_MT(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size >> 2,dst_height,depth,depthV,0,dst_height);
 	}
 }
 
@@ -6018,12 +5403,12 @@ static uint8_t CreateMTData(MT_Data_Info_WarpSharp MT_Data[],uint8_t threads_num
 
 aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_type, int _depth, int _chroma, int _depthC,
 	bool _cplace_mpeg2_flag, int _blur_levelV, int _depthV, int _depthVC, int _blur_levelC, int _blur_levelVC,
-	int _threshC,bool _original,int _original_depth,bool _original_show,int _original_bm,
+	int _threshC,bool _original,int _original_depth,bool _original_show,
 	int _mask,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch,bool _avsp,IScriptEnvironment *env) :
     GenericVideoFilter(_child), thresh(_thresh), blur_level(_blur_level), blur_type(_blur_type), depth(_depth),
 		chroma(_chroma), depthC(_depthC), cplace_mpeg2_flag(_cplace_mpeg2_flag), blur_levelV(_blur_levelV),
 		depthV(_depthV),depthVC(_depthVC),blur_levelC(_blur_levelC),blur_levelVC(_blur_levelVC),threshC(_threshC),
-		original(_original),original_show(_original_show),original_depth(_original_depth),original_bm(_original_bm),mask(_mask),wmode(_wmode),
+		original(_original),original_show(_original_show),original_depth(_original_depth),mask(_mask),wmode(_wmode),
 		sleep(_sleep),threads(_threads),avsp(_avsp)
 {
 	grey = vi.IsY();
@@ -6036,6 +5421,24 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 	UserId=0;
 
 	if (grey) chroma = 1;
+
+	// Depths on the scale of MarcFD warp (aWarpSharp2 depth * 256). The original aWarpSharp has its own, more precise one.
+	if (original)
+	{
+		const int ssw=(grey || vi.Is444()) ? 0 : vi.GetPlaneWidthSubsampling(PLANAR_U);
+		const int ssh=(grey || vi.Is444()) ? 0 : vi.GetPlaneHeightSubsampling(PLANAR_U);
+
+		mdepth=mdepthV=min(original_depth,32767);
+		mdepthC=min(original_depth >> ssw,32767);
+		mdepthVC=min(original_depth >> ssh,32767);
+	}
+	else
+	{
+		mdepth=depth*256;
+		mdepthV=depthV*256;
+		mdepthC=depthC*256;
+		mdepthVC=depthVC*256;
+	}
 
 	if (!(vi.IsYUV() && vi.IsPlanar()))
 	{
@@ -7066,199 +6469,109 @@ void aWarpSharp::StaticThreadpool(void *ptr)
 		case 150 :
 			MarcWarp_MT<uint8_t>((const unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_Y2,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,
-				mt_data_inf->row_size_Y3,mt_data_inf->dst_Y_h,ptrClass->depth*256,ptrClass->depthV*256,8,
+				mt_data_inf->row_size_Y3,mt_data_inf->dst_Y_h,ptrClass->mdepth,ptrClass->mdepthV,8,
 				mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
 			break;
 		case 151 :
 			MarcWarp_MT<uint8_t>((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->row_size_U2,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,8,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_MT<uint8_t>((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_V2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->row_size_V2,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,8,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 152 :
 			MarcWarp_MT<uint8_t>((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->row_size_U2,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,8,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_MT<uint8_t>((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->row_size_V2,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,8,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 153 :
 			MarcWarp_MT<uint8_t>((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->row_size_U2,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,8,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_MT<uint8_t>((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->row_size_V2,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,8,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 154 :
 			MarcWarp_MT<uint16_t>((const unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_Y2,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,
-				mt_data_inf->row_size_Y3 >> 1,mt_data_inf->dst_Y_h,ptrClass->depth*256,ptrClass->depthV*256,ptrClass->bits_per_pixel,
+				mt_data_inf->row_size_Y3 >> 1,mt_data_inf->dst_Y_h,ptrClass->mdepth,ptrClass->mdepthV,ptrClass->bits_per_pixel,
 				mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
 			break;
 		case 155 :
 			MarcWarp_MT<uint16_t>((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2 >> 1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->row_size_U2 >> 1,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,ptrClass->bits_per_pixel,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_MT<uint16_t>((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_V2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2 >> 1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->row_size_V2 >> 1,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,ptrClass->bits_per_pixel,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 156 :
 			MarcWarp_MT<uint16_t>((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2 >> 1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->row_size_U2 >> 1,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,ptrClass->bits_per_pixel,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_MT<uint16_t>((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2 >> 1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->row_size_V2 >> 1,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,ptrClass->bits_per_pixel,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 157 :
 			MarcWarp_MT<uint16_t>((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2 >> 1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->row_size_U2 >> 1,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,ptrClass->bits_per_pixel,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_MT<uint16_t>((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2 >> 1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->row_size_V2 >> 1,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,ptrClass->bits_per_pixel,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 158 :
 			MarcWarp_32_MT((const unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_Y2,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,
-				mt_data_inf->row_size_Y3 >> 2,mt_data_inf->dst_Y_h,ptrClass->depth*256,ptrClass->depthV*256,
+				mt_data_inf->row_size_Y3 >> 2,mt_data_inf->dst_Y_h,ptrClass->mdepth,ptrClass->mdepthV,
 				mt_data_inf->dst_Y_h_min,mt_data_inf->dst_Y_h_max);
 			break;
 		case 159 :
 			MarcWarp_32_MT((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->row_size_U2 >> 2,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_32_MT((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_V2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->row_size_V2 >> 2,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 160 :
 			MarcWarp_32_MT((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->row_size_U2 >> 2,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_32_MT((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_U2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->row_size_V2 >> 2,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		case 161 :
 			MarcWarp_32_MT((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U2,
-				mt_data_inf->row_size_U2 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->row_size_U2 >> 2,mt_data_inf->dst_U_h,ptrClass->mdepthC,ptrClass->mdepthVC,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			MarcWarp_32_MT((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_Y2,
 				(unsigned char *)mt_data_inf->dst_V2,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V2,
-				mt_data_inf->row_size_V2 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,
-				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
-			break;
-		// Old original version
-		case 71 :
-			orig_Sobel_MT_c((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
-				mt_data_inf->src_pitch_Y1,mt_data_inf->dst_pitch_Y1,mt_data_inf->row_size_Y1,mt_data_inf->src_Y_h,
-				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
-			break;
-		case 72 :
-			orig_Sobel_MT_c((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
-				mt_data_inf->src_pitch_U1,mt_data_inf->dst_pitch_U1,mt_data_inf->row_size_U1,mt_data_inf->src_U_h,
-				ptrClass->thresh,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			orig_Sobel_MT_c((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
-				mt_data_inf->src_pitch_V1,mt_data_inf->dst_pitch_V1,mt_data_inf->row_size_V1,mt_data_inf->src_V_h,
-				ptrClass->thresh,mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			break;
-		case 73 :
-			orig_BlurH_MT_c((const unsigned char *)mt_data_inf->src_Y2,(unsigned char *)mt_data_inf->dst_Y2,
-				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->row_size_Y2,mt_data_inf->src_Y_h,
-				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
-			break;
-		case 74 :
-			orig_BlurH_MT_c((const unsigned char *)mt_data_inf->src_U2,(unsigned char *)mt_data_inf->dst_U2,
-				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->row_size_U1,mt_data_inf->src_U_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			orig_BlurH_MT_c((const unsigned char *)mt_data_inf->src_V2,(unsigned char *)mt_data_inf->dst_V2,
-				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->row_size_V1,mt_data_inf->src_V_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			break;
-		case 75 :
-			orig_BlurH2_MT_c((const unsigned char *)mt_data_inf->src_Y2,(unsigned char *)mt_data_inf->dst_Y2,
-				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y2,mt_data_inf->row_size_Y2,mt_data_inf->src_Y_h,
-				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
-			break;
-		case 76 :
-			orig_BlurH2_MT_c((const unsigned char *)mt_data_inf->src_U2,(unsigned char *)mt_data_inf->dst_U2,
-				mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U2,mt_data_inf->row_size_U1,mt_data_inf->src_U_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			orig_BlurH2_MT_c((const unsigned char *)mt_data_inf->src_V2,(unsigned char *)mt_data_inf->dst_V2,
-				mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V2,mt_data_inf->row_size_V1,mt_data_inf->src_V_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			break;
-		case 77 :
-			orig_BlurV_MT_c((const unsigned char *)mt_data_inf->src_Y3,(unsigned char *)mt_data_inf->dst_Y1,
-				mt_data_inf->src_pitch_Y3,mt_data_inf->dst_pitch_Y1,mt_data_inf->row_size_Y2,mt_data_inf->src_Y_h,
-				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
-			break;
-		case 78 :
-			orig_BlurV_MT_c((const unsigned char *)mt_data_inf->src_U3,(unsigned char *)mt_data_inf->dst_U1,
-				mt_data_inf->src_pitch_U3,mt_data_inf->dst_pitch_U1,mt_data_inf->row_size_U1,mt_data_inf->src_U_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			orig_BlurV_MT_c((const unsigned char *)mt_data_inf->src_V3,(unsigned char *)mt_data_inf->dst_V1,
-				mt_data_inf->src_pitch_V3,mt_data_inf->dst_pitch_V1,mt_data_inf->row_size_V1,mt_data_inf->src_V_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			break;
-		case 79 :
-			orig_BlurV2_MT_c((const unsigned char *)mt_data_inf->src_Y3,(unsigned char *)mt_data_inf->dst_Y1,
-				mt_data_inf->src_pitch_Y3,mt_data_inf->dst_pitch_Y1,mt_data_inf->row_size_Y2,mt_data_inf->src_Y_h,
-				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
-			break;
-		case 80 :
-			orig_BlurV2_MT_c((const unsigned char *)mt_data_inf->src_U3,(unsigned char *)mt_data_inf->dst_U1,
-				mt_data_inf->src_pitch_U3,mt_data_inf->dst_pitch_U1,mt_data_inf->row_size_U1,mt_data_inf->src_U_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			orig_BlurV2_MT_c((const unsigned char *)mt_data_inf->src_V3,(unsigned char *)mt_data_inf->dst_V1,
-				mt_data_inf->src_pitch_V3,mt_data_inf->dst_pitch_V1,mt_data_inf->row_size_V1,mt_data_inf->src_V_h,
-				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
-			break;
-		case 81 :
-			orig_Warp_MT_c((const unsigned char *)mt_data_inf->src_Y1,(const unsigned char *)mt_data_inf->src_Y2,
-				(unsigned char *)mt_data_inf->dst_Y3,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y3,
-				mt_data_inf->row_size_Y1,mt_data_inf->src_Y_h,min(ptrClass->original_depth,32767),mt_data_inf->dst_Y_h_min,
-				mt_data_inf->dst_Y_h_max);
-			break;
-		case 82 :
-			orig_Warp_MT_c((const unsigned char *)mt_data_inf->src_U1,(const unsigned char *)mt_data_inf->src_U2,
-				(unsigned char *)mt_data_inf->dst_U3,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U3,
-				mt_data_inf->row_size_U1,mt_data_inf->src_U_h,min(ptrClass->original_depth/2,32767),mt_data_inf->dst_UV_h_min,
-				mt_data_inf->dst_UV_h_max);
-			orig_Warp_MT_c((const unsigned char *)mt_data_inf->src_V1,(const unsigned char *)mt_data_inf->src_V2,
-				(unsigned char *)mt_data_inf->dst_V3,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V3,
-				mt_data_inf->row_size_V1,mt_data_inf->src_V_h,min(ptrClass->original_depth/2,32767),mt_data_inf->dst_UV_h_min,
-				mt_data_inf->dst_UV_h_max);
-			break;
-		case 83 :
-			orig_Guide_MT_c((const unsigned char *)mt_data_inf->src_Y2,(unsigned char *)mt_data_inf->dst_U1,
-				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U1,mt_data_inf->row_size_U1,mt_data_inf->tmp_U_h,
-				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
-			orig_Guide_MT_c((const unsigned char *)mt_data_inf->src_Y2,(unsigned char *)mt_data_inf->dst_V1,
-				mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V1,mt_data_inf->row_size_V1,mt_data_inf->tmp_V_h,
+				mt_data_inf->row_size_V2 >> 2,mt_data_inf->dst_V_h,ptrClass->mdepthC,ptrClass->mdepthVC,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
 		default : break;
@@ -7362,343 +6675,6 @@ PVideoFrame __stdcall aWarpSharp::GetFrame(int n, IScriptEnvironment *env)
 			env->ThrowError("aWarpSharp: Error with the TheadPool while requesting threadpool!");
 	}
 	
-	if (!original) goto NOT_ORIGINAL;
-
-// **********************************************************************************************************
-// Old Original added specific code
-// **********************************************************************************************************
-{	
-	PVideoFrame tmp2 = env->NewVideoFrame(vi,64);
-
-	// Scratch
-	const int32_t tmp2_pitch_Y = tmp2->GetPitch(PLANAR_Y);
-	const int32_t tmp2_pitch_U = tmp2->GetPitch(PLANAR_U);
-	const int32_t tmp2_pitch_V = tmp2->GetPitch(PLANAR_V);
-
-	const unsigned char *ptmp2_Y = tmp2->GetReadPtr(PLANAR_Y);
-	unsigned char *const wptmp2_Y= tmp2->GetWritePtr(PLANAR_Y);
-	unsigned char *dptmp2_Y = tmp2->GetWritePtr(PLANAR_Y);
-
-	const unsigned char *ptmp2_U = tmp2->GetReadPtr(PLANAR_U);
-	unsigned char *const wptmp2_U = tmp2->GetWritePtr(PLANAR_U);
-	unsigned char *dptmp2_U = tmp2->GetWritePtr(PLANAR_U);
-
-	const unsigned char *ptmp2_V = tmp2->GetReadPtr(PLANAR_V);
-	unsigned char *const wptmp2_V = tmp2->GetWritePtr(PLANAR_V);
-	unsigned char *dptmp2_V = tmp2->GetWritePtr(PLANAR_V);
-
-	const int32_t tmp2_height_Y = tmp2->GetHeight(PLANAR_Y);
-	const int32_t tmp2_height_U = tmp2->GetHeight(PLANAR_U);
-	const int32_t tmp2_height_V = tmp2->GetHeight(PLANAR_V);
-
-	const int32_t tmp2_row_size_Y = tmp2->GetRowSize(PLANAR_Y);
-	const int32_t tmp2_row_size_U = tmp2->GetRowSize(PLANAR_U);
-	const int32_t tmp2_row_size_V = tmp2->GetRowSize(PLANAR_V);
-	
-	CopyPlane(src,dst,PLANAR_Y,vi);
-	CopyPlane(src,dst,PLANAR_U,vi);
-	CopyPlane(src,dst,PLANAR_V,vi);
-	SetPlane(tmp,PLANAR_Y,0,vi);
-	SetPlane(tmp,PLANAR_U,0,vi);
-	SetPlane(tmp,PLANAR_V,0,vi);
-	SetPlane(tmp2,PLANAR_Y,0,vi);
-	SetPlane(tmp2,PLANAR_U,0,vi);
-	SetPlane(tmp2,PLANAR_V,0,vi);
-	
-	if (threads_number>1)
-	{
-		for(uint8_t i=0; i<threads_number; i++)
-		{
-			MT_DataGF[i].src_Y1=(void *)psrc_Y;
-			MT_DataGF[i].src_Y2=(void *)ptmp_Y;
-			MT_DataGF[i].src_Y3=(void *)ptmp2_Y;
-			MT_DataGF[i].src_pitch_Y1=src_pitch_Y;
-			MT_DataGF[i].src_pitch_Y2=tmp_pitch_Y;
-			MT_DataGF[i].src_pitch_Y3=tmp2_pitch_Y;
-			MT_DataGF[i].row_size_Y1=src_row_size_Y;
-			MT_DataGF[i].row_size_Y2=tmp_row_size_Y;
-			MT_DataGF[i].row_size_Y3=dst_row_size_Y;
-			MT_DataGF[i].dst_Y1=(void *)dptmp_Y;
-			MT_DataGF[i].dst_Y2=(void *)dptmp2_Y;
-			MT_DataGF[i].dst_Y3=(void *)pdst_Y;
-			MT_DataGF[i].dst_pitch_Y1=tmp_pitch_Y;
-			MT_DataGF[i].dst_pitch_Y2=tmp2_pitch_Y;
-			MT_DataGF[i].dst_pitch_Y3=dst_pitch_Y;
-
-			MT_DataGF[i].src_U1=(void *)psrc_U;
-			MT_DataGF[i].src_U2=(void *)ptmp_U;
-			MT_DataGF[i].src_U3=(void *)ptmp2_U;
-			MT_DataGF[i].src_pitch_U1=src_pitch_U;
-			MT_DataGF[i].src_pitch_U2=tmp_pitch_U;
-			MT_DataGF[i].src_pitch_U3=tmp2_pitch_U;
-			MT_DataGF[i].row_size_U1=tmp_row_size_U;
-			MT_DataGF[i].row_size_U2=tmp2_row_size_U;
-			MT_DataGF[i].row_size_U3=dst_row_size_U;
-			MT_DataGF[i].dst_U1=(void *)dptmp_U;
-			MT_DataGF[i].dst_U2=(void *)dptmp2_U;
-			MT_DataGF[i].dst_U3=(void *)pdst_U;
-			MT_DataGF[i].dst_pitch_U1=tmp_pitch_U;
-			MT_DataGF[i].dst_pitch_U2=tmp2_pitch_U;
-			MT_DataGF[i].dst_pitch_U3=dst_pitch_U;
-
-			MT_DataGF[i].src_V1=(void *)psrc_V;
-			MT_DataGF[i].src_V2=(void *)ptmp_V;
-			MT_DataGF[i].src_V3=(void *)ptmp2_V;
-			MT_DataGF[i].src_pitch_V1=src_pitch_V;
-			MT_DataGF[i].src_pitch_V2=tmp_pitch_V;
-			MT_DataGF[i].src_pitch_V3=tmp2_pitch_V;
-			MT_DataGF[i].row_size_V1=tmp_row_size_V;
-			MT_DataGF[i].row_size_V2=tmp2_row_size_V;
-			MT_DataGF[i].row_size_V3=dst_row_size_V;
-			MT_DataGF[i].dst_V1=(void *)dptmp_V;
-			MT_DataGF[i].dst_V2=(void *)dptmp2_V;
-			MT_DataGF[i].dst_V3=(void *)pdst_V;
-			MT_DataGF[i].dst_pitch_V1=tmp_pitch_V;
-			MT_DataGF[i].dst_pitch_V2=tmp2_pitch_V;
-			MT_DataGF[i].dst_pitch_V3=dst_pitch_V;
-
-			MT_DataGF[i].src_Y_h=src_height_Y;
-			MT_DataGF[i].src_U_h=src_height_U;
-			MT_DataGF[i].src_V_h=src_height_V;
-			MT_DataGF[i].dst_Y_h=dst_height_Y;
-			MT_DataGF[i].dst_U_h=dst_height_U;
-			MT_DataGF[i].dst_V_h=dst_height_V;
-			MT_DataGF[i].tmp_Y_h=tmp_height_Y;
-			MT_DataGF[i].tmp_U_h=tmp_height_U;
-			MT_DataGF[i].tmp_V_h=tmp_height_V;
-
-			MT_DataGF[i].processH=processH;
-			MT_DataGF[i].processV=processV;
-			MT_DataGF[i].cprocessH=cprocessH;
-			MT_DataGF[i].cprocessV=cprocessV;
-			MT_DataGF[i].SubW_U=SubW_U;
-			MT_DataGF[i].SubH_U=SubH_U;
-		}
-		
-		for(uint8_t i=0; i<threads_number; i++)
-			MT_ThreadGF[i].f_process=71;
-		if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-
-		//Blur Mask
-		{
-			const int passes=blur_level*((original_bm==2) ? 1 : 3);
-			
-			for (int i=0; i<passes; i++)
-			{
-				if (original_bm==0)
-					orig_BlurHQ_c(wptmp_Y,dptmp_Y,tmp_pitch_Y,tmp_pitch_Y,tmp_row_size_Y,tmp_height_Y);
-				else
-				{
-					if (original_bm==2)
-					{
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process=73;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-					}
-					else
-					{
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process=75;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-					}
-
-					if (original_bm==2)
-					{
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process=77;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-					}
-					else
-					{
-						for(uint8_t i=0; i<threads_number; i++)
-							MT_ThreadGF[i].f_process=79;
-						if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-					}
-				}
-			}
-		}
-
-		if (original_show)
-		{
-			for(uint8_t i=0; i<threads_number; i++)
-				MT_ThreadGF[i].f_process=0;
-
-			poolInterface->ReleaseThreadPool(UserId,sleep,idxPool);
-
-			CopyPlane(tmp,dst,PLANAR_Y,vi);
-			return(dst);
-		}
-
-		for(uint8_t i=0; i<threads_number; i++)
-			MT_ThreadGF[i].f_process=81;
-		if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-
-		// chroma uses the MT numbering: 2=copy, 3=independent, 4=luma guidance.
-		if (chroma==2)
-		{
-			for(uint8_t i=0; i<threads_number; i++)
-				MT_ThreadGF[i].f_process=0;
-
-			poolInterface->ReleaseThreadPool(UserId,sleep,idxPool);
-
-			return(dst);
-		}
-		
-		if (chroma==4)
-		{
-			for(uint8_t i=0; i<threads_number; i++)
-				MT_ThreadGF[i].f_process=83;
-			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-		}
-
-		if (chroma==3)
-		{
-			for(uint8_t i=0; i<threads_number; i++)
-				MT_ThreadGF[i].f_process=72;
-			if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-
-			//Blur Mask
-			{
-				const int passes=(blur_level/2)*((original_bm==2) ? 1 : 3);
-			
-				for (int i=0; i<passes; i++)
-				{
-					if (original_bm==0)
-					{
-						orig_BlurHQ_c(wptmp_U,dptmp_U,tmp_pitch_U,tmp_pitch_U,tmp_row_size_U,tmp_height_U);
-						orig_BlurHQ_c(wptmp_V,dptmp_V,tmp_pitch_V,tmp_pitch_V,tmp_row_size_V,tmp_height_V);
-					}
-					else
-					{
-						if (original_bm==2)
-						{
-							for(uint8_t i=0; i<threads_number; i++)
-								MT_ThreadGF[i].f_process=74;
-							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-
-							for(uint8_t i=0; i<threads_number; i++)
-								MT_ThreadGF[i].f_process=78;
-							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-						}
-						else
-						{
-							for(uint8_t i=0; i<threads_number; i++)
-								MT_ThreadGF[i].f_process=76;
-							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-
-							for(uint8_t i=0; i<threads_number; i++)
-								MT_ThreadGF[i].f_process=80;
-							if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-						}
-					}
-				}
-			}
-		}
-
-		for(uint8_t i=0; i<threads_number; i++)
-			MT_ThreadGF[i].f_process=82;
-		if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
-
-		for(uint8_t i=0; i<threads_number; i++)
-			MT_ThreadGF[i].f_process=0;
-
-		poolInterface->ReleaseThreadPool(UserId,sleep,idxPool);
-	}
-	else
-	{
-		orig_Sobel_c(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_row_size_Y,src_height_Y,thresh);
-		
-		//Blur Mask
-		{
-			const int passes=blur_level*((original_bm==2) ? 1 : 3);
-			
-			for (int i=0; i<passes; i++)
-			{
-				if (original_bm==0)
-					orig_BlurHQ_c(wptmp_Y,dptmp_Y,tmp_pitch_Y,tmp_pitch_Y,tmp_row_size_Y,tmp_height_Y);
-				else
-				{
-					if (original_bm==2)
-					{
-						orig_BlurH_c(ptmp_Y,dptmp2_Y,tmp_pitch_Y,tmp2_pitch_Y,tmp_row_size_Y,tmp_height_Y);
-						orig_BlurV_c(ptmp2_Y,dptmp_Y,tmp2_pitch_Y,tmp_pitch_Y,tmp_row_size_Y,tmp_height_Y);
-					}
-					else
-					{
-						orig_BlurH2_c(ptmp_Y,dptmp2_Y,tmp_pitch_Y,tmp2_pitch_Y,tmp_row_size_Y,tmp_height_Y);
-						orig_BlurV2_c(ptmp2_Y,dptmp_Y,tmp2_pitch_Y,tmp_pitch_Y,tmp_row_size_Y,tmp_height_Y);
-					}
-				}
-			}
-		}
-		
-		if (original_show)
-		{
-			env->BitBlt(pdst_Y,dst_pitch_Y,ptmp_Y,tmp_pitch_Y,src_row_size_Y,src_height_Y);
-			return(dst);
-		}
-		
-		orig_Warp_c(psrc_Y,ptmp_Y,pdst_Y,src_pitch_Y,tmp_pitch_Y,dst_pitch_Y,src_row_size_Y,src_height_Y,min(original_depth,32767));
-		
-		// chroma uses the MT numbering: 2=copy, 3=independent, 4=luma guidance.
-		if (chroma==2) return(dst);
-		
-		if (chroma==4)
-		{
-			orig_Guide_c(ptmp_Y,dptmp_U,tmp_pitch_Y,tmp_pitch_U,tmp_row_size_U,tmp_height_U);
-			orig_Guide_c(ptmp_Y,dptmp_V,tmp_pitch_Y,tmp_pitch_V,tmp_row_size_V,tmp_height_V);
-		}
-		
-		if (chroma==3)
-		{
-			orig_Sobel_c(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,tmp_row_size_U,tmp_height_U,thresh);
-			orig_Sobel_c(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,tmp_row_size_V,tmp_height_V,thresh);
-			
-			//Blur Mask
-			{
-				const int passes=(blur_level/2)*((original_bm==2) ? 1 : 3);
-			
-				for (int i=0; i<passes; i++)
-				{
-					if (original_bm==0)
-					{
-						orig_BlurHQ_c(wptmp_U,dptmp_U,tmp_pitch_U,tmp_pitch_U,tmp_row_size_U,tmp_height_U);
-						orig_BlurHQ_c(wptmp_V,dptmp_V,tmp_pitch_V,tmp_pitch_V,tmp_row_size_V,tmp_height_V);
-					}
-					else
-					{
-						if (original_bm==2)
-						{
-							orig_BlurH_c(ptmp_U,dptmp2_U,tmp_pitch_U,tmp2_pitch_U,tmp_row_size_U,tmp_height_U);
-							orig_BlurV_c(ptmp2_U,dptmp_U,tmp2_pitch_U,tmp_pitch_U,tmp_row_size_U,tmp_height_U);
-							orig_BlurH_c(ptmp_V,dptmp2_V,tmp_pitch_V,tmp2_pitch_V,tmp_row_size_V,tmp_height_V);
-							orig_BlurV_c(ptmp2_V,dptmp_V,tmp2_pitch_V,tmp_pitch_V,tmp_row_size_V,tmp_height_V);
-						}
-						else
-						{
-							orig_BlurH2_c(ptmp_U,dptmp2_U,tmp_pitch_U,tmp2_pitch_U,tmp_row_size_U,tmp_height_U);
-							orig_BlurV2_c(ptmp2_U,dptmp_U,tmp2_pitch_U,tmp_pitch_U,tmp_row_size_U,tmp_height_U);
-							orig_BlurH2_c(ptmp_V,dptmp2_V,tmp_pitch_V,tmp2_pitch_V,tmp_row_size_V,tmp_height_V);
-							orig_BlurV2_c(ptmp2_V,dptmp_V,tmp2_pitch_V,tmp_pitch_V,tmp_row_size_V,tmp_height_V);
-						}
-					}
-				}
-			}
-		}
-		
-		orig_Warp_c(psrc_U,ptmp_U,pdst_U,src_pitch_U,tmp_pitch_U,dst_pitch_U,src_row_size_U,src_height_U,min(original_depth/2,32767));
-		orig_Warp_c(psrc_V,ptmp_V,pdst_V,src_pitch_V,tmp_pitch_V,dst_pitch_V,src_row_size_V,src_height_V,min(original_depth/2,32767));
-	}
-	
-	return(dst);
-}
-// **********************************************************************************************************
-// End of old original added specific code
-// **********************************************************************************************************
-
-
-NOT_ORIGINAL:
-
 	if (threads_number>1)
 	{
 		for(uint8_t i=0; i<threads_number; i++)
@@ -7834,6 +6810,22 @@ NOT_ORIGINAL:
 						MT_ThreadGF[i].f_process++;
 					if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
 				}
+			}
+
+			if (original_show)
+			{
+				// Shows the blurred edge mask of the luma, the chroma is the source one.
+				for(uint8_t i=0; i<threads_number; i++)
+					MT_ThreadGF[i].f_process=0;
+				poolInterface->ReleaseThreadPool(UserId,sleep,idxPool);
+
+				CopyPlane(tmp,dst,PLANAR_Y,vi);
+				if (!grey)
+				{
+					CopyPlane(src,dst,PLANAR_U,vi);
+					CopyPlane(src,dst,PLANAR_V,vi);
+				}
+				return(dst);
 			}
 
 			if ((chroma!=6) && ((depth!=0) || (depthV!=0)))
@@ -8114,9 +7106,20 @@ NOT_ORIGINAL:
 					}
 				}
 			}
+			if (original_show)
+			{
+				CopyPlane(tmp,dst,PLANAR_Y,vi);
+				if (!grey)
+				{
+					CopyPlane(src,dst,PLANAR_U,vi);
+					CopyPlane(src,dst,PLANAR_V,vi);
+				}
+				return(dst);
+			}
+
 			if ((chroma!=6) && ((depth!=0) || (depthV!=0)))
 			{
-				if (wmode==1) MarcWarp_Plane(psrc_Y,ptmp_Y,pdst_Y,src_pitch_Y,tmp_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth,depthV,pixelsize,bits_per_pixel);
+				if (wmode==1) MarcWarp_Plane(psrc_Y,ptmp_Y,pdst_Y,src_pitch_Y,tmp_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,mdepth,mdepthV,pixelsize,bits_per_pixel);
 				else if (pixelsize==1) Warp0_8(psrc_Y,ptmp_Y,pdst_Y,src_pitch_Y,tmp_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth,depthV);
 				else
 				{
@@ -8255,7 +7258,7 @@ NOT_ORIGINAL:
 							}
 						}
 					}
-					if (wmode==1) MarcWarp_Plane(psrc_U,ptmp_U,pdst_U,src_pitch_U,tmp_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
+					if (wmode==1) MarcWarp_Plane(psrc_U,ptmp_U,pdst_U,src_pitch_U,tmp_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,mdepthC,mdepthVC,pixelsize,bits_per_pixel);
 					else if (pixelsize==1) Warp0_8(psrc_U,ptmp_U,pdst_U,src_pitch_U,tmp_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC);
 					else
 					{
@@ -8359,7 +7362,7 @@ NOT_ORIGINAL:
 							}
 						}
 					}
-					if (wmode==1) MarcWarp_Plane(psrc_V,ptmp_V,pdst_V,src_pitch_V,tmp_pitch_V,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+					if (wmode==1) MarcWarp_Plane(psrc_V,ptmp_V,pdst_V,src_pitch_V,tmp_pitch_V,dst_pitch_V,dst_row_size_V,dst_height_V,mdepthC,mdepthVC,pixelsize,bits_per_pixel);
 					else if (pixelsize==1) Warp0_8(psrc_V,ptmp_V,pdst_V,src_pitch_V,tmp_pitch_V,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC);
 					else
 					{
@@ -8398,8 +7401,8 @@ NOT_ORIGINAL:
 						if (!testC) env->ThrowError("aWarpSharp: Unsuported colorspace");
 						if (wmode==1)
 						{
-							MarcWarp_Plane(psrc_U,ptmp_U,pdst_U,src_pitch_U,tmp_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
-							MarcWarp_Plane(psrc_V,ptmp_U,pdst_V,src_pitch_V,tmp_pitch_U,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+							MarcWarp_Plane(psrc_U,ptmp_U,pdst_U,src_pitch_U,tmp_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,mdepthC,mdepthVC,pixelsize,bits_per_pixel);
+							MarcWarp_Plane(psrc_V,ptmp_U,pdst_V,src_pitch_V,tmp_pitch_U,dst_pitch_V,dst_row_size_V,dst_height_V,mdepthC,mdepthVC,pixelsize,bits_per_pixel);
 						}
 						else if (pixelsize==1)
 						{
@@ -8424,8 +7427,8 @@ NOT_ORIGINAL:
 					{
 						if (wmode==1)
 						{
-							MarcWarp_Plane(psrc_U,ptmp_Y,pdst_U,src_pitch_U,tmp_pitch_Y,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
-							MarcWarp_Plane(psrc_V,ptmp_Y,pdst_V,src_pitch_V,tmp_pitch_Y,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+							MarcWarp_Plane(psrc_U,ptmp_Y,pdst_U,src_pitch_U,tmp_pitch_Y,dst_pitch_U,dst_row_size_U,dst_height_U,mdepthC,mdepthVC,pixelsize,bits_per_pixel);
+							MarcWarp_Plane(psrc_V,ptmp_Y,pdst_V,src_pitch_V,tmp_pitch_Y,dst_pitch_V,dst_row_size_V,dst_height_V,mdepthC,mdepthVC,pixelsize,bits_per_pixel);
 						}
 						else if (pixelsize==1)
 						{
@@ -10870,7 +9873,7 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
   if ((chroma<5) && ((depth!=0) || (depthV!=0)))
   {
 	  if (wmode==1)
-		  MarcWarp_Plane(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth,depthV,pixelsize,bits_per_pixel);
+		  MarcWarp_Plane(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth*256,depthV*256,pixelsize,bits_per_pixel);
 	  else if (pixelsize==1)
 		  Warp0_8(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth,depthV);
 	  else
@@ -10917,8 +9920,8 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 	  {
 		  if (wmode==1)
 		  {
-		  	MarcWarp_Plane(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
-		  	MarcWarp_Plane(psrc_V,pedg_V,pdst_V,src_pitch_V,edg_pitch_V,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+		  	MarcWarp_Plane(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC*256,depthVC*256,pixelsize,bits_per_pixel);
+		  	MarcWarp_Plane(psrc_V,pedg_V,pdst_V,src_pitch_V,edg_pitch_V,dst_pitch_V,dst_row_size_V,dst_height_V,depthC*256,depthVC*256,pixelsize,bits_per_pixel);
 		  }
 		  else if (pixelsize==1)
 		  {
@@ -11007,8 +10010,8 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
       }
 	  if (wmode==1)
 	  {
-	  	MarcWarp_Plane(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
-	  	MarcWarp_Plane(psrc_V,pedg_U,pdst_V,src_pitch_V,edg_pitch_U,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+	  	MarcWarp_Plane(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC*256,depthVC*256,pixelsize,bits_per_pixel);
+	  	MarcWarp_Plane(psrc_V,pedg_U,pdst_V,src_pitch_V,edg_pitch_U,dst_pitch_V,dst_row_size_V,dst_height_V,depthC*256,depthVC*256,pixelsize,bits_per_pixel);
 	  }
 	  else if (pixelsize==1)
 	  {
@@ -11037,8 +10040,8 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
     {
 		if (wmode==1)
 		{
-			MarcWarp_Plane(psrc_U,pedg_Y,pdst_U,src_pitch_U,edg_pitch_Y,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
-			MarcWarp_Plane(psrc_V,pedg_Y,pdst_V,src_pitch_V,edg_pitch_Y,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+			MarcWarp_Plane(psrc_U,pedg_Y,pdst_U,src_pitch_U,edg_pitch_Y,dst_pitch_U,dst_row_size_U,dst_height_U,depthC*256,depthVC*256,pixelsize,bits_per_pixel);
+			MarcWarp_Plane(psrc_V,pedg_Y,pdst_V,src_pitch_V,edg_pitch_Y,dst_pitch_V,dst_row_size_V,dst_height_V,depthC*256,depthVC*256,pixelsize,bits_per_pixel);
 		}
 		else if (pixelsize==1)
 		{
@@ -11832,7 +10835,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  args[13].Defined() ? threshC=args[13].AsInt(-1) : threshC=thresh;
 
     return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,args[5].AsInt(4),depthC,is_cplace_mpeg2(args,7),
-		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,2,args[21].AsInt(0),args[22].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
+		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,args[21].AsInt(0),args[22].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 1 :
@@ -11846,8 +10849,6 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
     if (original)
 	{
-      if ((!vi.IsYV12()) || (vi.ComponentSize()!=1))
-        env->ThrowError("aWarpSharp(original=true): 8-bit YV12 input is required");
       if ((args[5].AsInt(2)<0) || (args[5].AsInt(2)>2))
         env->ThrowError("aWarpSharp(original=true): bm must be 0..2");
       if (!((original_d>=0.0) && (original_d<=64.0)))
@@ -11862,6 +10863,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
     const int original_depth = (original) ? int(original_d*args[2].AsInt(2)*128.0) : 0;
 	blurt = (args[5].AsInt(2)!=2)?1:0;
+	const int bm = args[5].AsInt(2);
     const int blurlevel = args[2].AsInt(2);
     const unsigned int cm = args[4].AsInt(1);
     static const char map[4] = {1,4,3,2};
@@ -11934,21 +10936,40 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  }
 
 	  thresh=int(args[3].AsFloat(0.5)*256.0);
-	  if (original) thresh &= 255; // beta 1 passes the threshold as a byte
-	  blur=(original) ? blurlevel : ((blurt==1)?(blurlevel*3):blurlevel);
-	  depth=int(args[1].AsFloat(16.0)*blurlevel*0.5);
-	  if (original) depth=min(depth,127); // full precision is in original_depth
-	  depthC=vi.Is444() ? depth:(depth>>1);
-	  blurV=blur;
-	  depthV=depth;
-	  depthVC=depthC;
-	  blurC=(blur+1)>>1;
-	  blurVC=blurC;
-	  threshC=thresh;
+	  if (original)
+	  {
+		  // The original goes through the aWarpSharp2 path: MarcFD mask, blurs (bm 0,1,2 -> type 2,3,4) and warp.
+		  static const int bm_type[3]={2,3,4};
+		  const int k=(bm==2) ? 1 : 3;
+
+		  thresh &= 255;
+		  blurt=bm_type[bm];
+		  blur=blurlevel*k;
+		  blurV=blur;
+		  blurC=(blurlevel/2)*k;
+		  blurVC=blurC;
+		  depth=(original_depth>0) ? 1 : 0; // real depths are computed from original_depth in the constructor
+		  depthC=depth;
+		  depthV=depth;
+		  depthVC=depth;
+		  threshC=thresh;
+	  }
+	  else
+	  {
+		  blur=(blurt==1)?(blurlevel*3):blurlevel;
+		  depth=int(args[1].AsFloat(16.0)*blurlevel*0.5);
+		  depthC=vi.Is444() ? depth:(depth>>1);
+		  blurV=blur;
+		  depthV=depth;
+		  depthVC=depthC;
+		  blurC=(blur+1)>>1;
+		  blurVC=blurC;
+		  threshC=thresh;
+	  }
 
     return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,(original && (cm==0)) ? 2 : ((cm<4)?map[cm]:-1),depthC,false,
-		blurV,depthV,depthVC,blurC,blurVC,threshC,original,original_depth,args[6].AsBool(false),args[5].AsInt(2),
-		0,0,threads_number,sleep,negativePrefetch,avsp,env);
+		blurV,depthV,depthVC,blurC,blurVC,threshC,original,original_depth,args[6].AsBool(false),
+		(original) ? 1 : 0,(original) ? 1 : 0,threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 2 :
