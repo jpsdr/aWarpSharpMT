@@ -23,7 +23,7 @@ aWarpSharp package 2016.06.23 - a WarpSharpening filter for Avisynth+ and AviSyn
   but with several bugfixes and optimizations. In addition to complete algorithm
   filter aWarpSharp2 parts of algorithm are also available as aSobel, aBlur, aWarp.
 
-  Requires planar YUV and at least MMXExt capable CPU, optimized for Nehalem, blur
+  Planar YUV 8 to 16 bits and 32 bits float are supported. Requires at least MMXExt capable CPU, optimized for Nehalem, blur
   will be more precise around frame borders if SSSE3 is available.
 
 Syntax:
@@ -33,16 +33,16 @@ Syntax:
   aWarpSharp2(int "thresh", int "blur", int "type", int "depth", int "chroma", int "depthC", string "cplace",
   int "blurV", int "depthV", int "depthVC", int "blurC", int "blurVC", int "threshC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel")
+  int "prefetch", int "ThreadLevel", int "mask", int "wmode")
   aSobel(int "thresh", int "chroma", int "threshC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel")
+  int "prefetch", int "ThreadLevel", int "mask")
   aBlur(int "blur", int "type", int "chroma",int "blurV", int "blurC", int "blurVC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
   int "prefetch", int "ThreadLevel")
   aWarp(edge_mask_clip, int "depth", int "chroma", int "depthC", string "cplace", int "depthV", int "depthVC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
-  int "prefetch", int "ThreadLevel")
+  int "prefetch", int "ThreadLevel", int "wmode")
   aWarp4(edge_mask_clip, int "depth", int "chroma", int "depthC", string "cplace", int "depthV", int "depthVC",
   int "threads",bool "logicalCores", bool "MaxPhysCore", bool "SetAffinity",bool "sleep",
   int "prefetch", int "ThreadLevel")
@@ -72,17 +72,37 @@ Syntax:
   blurVC: Default blurC. If blurVC is different from blurC, horizontal process will be
     done only on blurC passes, and vertical process will be done only on blurVC passes.
 
-  type: 0..1, default 0 for aWarpSharp2, 1 for aBlur
+  type: 0..4, default 0 for aWarpSharp2, 1 for aBlur
     Type of blur:
       0 - radius 6 blur
       1 - radius 2 blur, requires around 8x more passes than type 0 for the same
           effect (will be just 2.5x slower), but produce better quality
+      2 - MarcFD's aWarpSharp blur, bm=0 (high quality, 2D filter done in one pass,
+          each row uses the already blurred rows above it)
+      3 - MarcFD's aWarpSharp blur, bm=1 (fast, 3 passes), radius 2 clamped to the row
+      4 - MarcFD's aWarpSharp blur, bm=2 (fast, 1 pass), radius 6 clamped to the row
+    Default blur for aWarpSharp2 is 2 for types 0 and 4, 3 for type 1 and 3, 6 for type 2.
+    For type 2 blurV must be equal to blur and blurVC to blurC (single 2D filter).
+    Types 3 and 4 accept blurV different from blur (and blurVC from blurC).
 
   depth: -128..127, default 16 for aWarpSharp2, 3 for aWarp and aWarp4
     Strength of the final warping. Negative values result in warping in opposite
     direction.
   depthV: default depth. depth set the warping strength for horizontal, and depthV
     set de warping strenght for vertical.
+
+  mask: 0..1, default 0 (aSobel and aWarpSharp2)
+    Edge mask algorithm:
+      0 - the standard one (SEt)
+      1 - MarcFD's aWarpSharp edge mask (thresh is used as in the original)
+
+  wmode: 0..1, default 0 (aWarp and aWarpSharp2)
+    Warp algorithm:
+      0 - the standard one (SEt)
+      1 - MarcFD's aWarpSharp warp (displacement computed from the gradient of the
+          mask, rows 0 and height-1 copied as they are)
+    The depth stays on the scale of aWarpSharp2 for both modes (it is multiplied by 256
+    internally for wmode=1). wmode=1 is not available for aWarp4.
 
   chroma: 0..6
     Processing mode for chroma planes (U and V):
@@ -105,7 +125,13 @@ Syntax:
   cplace: "MPEG1" (default) or "MPEG2". Indicates the chroma sample location
     for chroma modes 4 and 6 in YV12 and YV16 colorspaces.
 
-  original: Default false. To match the old behavior, YV12 8 bits only, no asm optimisation.
+  original: Default false. To match the old behavior of MarcFD's aWarpSharp. It uses the same
+    code as aWarpSharp2 (mask=1, type 2/3/4 for bm=0/1/2, wmode=1), so it works with any
+    planar YUV format (8 to 16 bits, 32 bits float, greyscale), not only YV12 8 bits.
+    show shows the blurred luma edge mask (chroma is the source one).
+
+  32 bits float: all the functions (aWarpSharp, aWarpSharp2, aSobel, aBlur, aWarp, aWarp4)
+    accept 32 bits float planar YUV. The neutral value of the chroma is 0.0 (chroma=0 fills with it).
 
    threads -
       Controls how many threads will be used for processing. If set to 0, threads will
@@ -175,6 +201,37 @@ Original aWarpSharp compatibility:
 
   This version is able to do the conversion automatically when called as aWarpSharp,
   but errors in case of out of bounds values will be displayed in new terms.
+
+  With original=true, the exact equivalent is
+    aWarpSharp2(thresh=thresh*256 (&255), mask=1, wmode=1, type=2/3/4 for bm=0/1/2,
+                blur=blurlevel*3 (bm=0,1) or blurlevel (bm=2), blurC=(blurlevel/2)*3 or (blurlevel/2),
+                chroma=0->2, 1->4, 2->3)
+  with the depth of the original (depth*blurlevel*128 in 1/256 pixel, divided by the chroma
+  subsampling for the chroma planes).
+
+
+Changes (backported from Selur/aWarpSharpMT):
+  - 32 bits float in all the functions.
+  - New parameter mask for aSobel and aWarpSharp2.
+  - New types 2, 3 and 4 for aBlur and aWarpSharp2.
+  - New parameter wmode for aWarp and aWarpSharp2.
+  - aWarpSharp(original=true) works with any planar format, through the aWarpSharp2 code.
+  - The new code is written in C++ with intrinsics (no asm); the existing asm code paths are unchanged
+    and still used for the existing modes (8 bits and 16 bits, mask=0, wmode=0, types 0 and 1).
+
+Remaining limitations:
+  - The new code (float, mask=1, types 2-4, wmode=1) is C++ with SSE2 intrinsics for the edge mask
+    (mask=1) and the blurs (types 2-4), and AVX2 (aWarpSharp_AVX2.cpp, needs Visual Studio 2013 or
+    later, otherwise it is not compiled and SSE2 is used) for the edge mask and the fast blurs
+    (types 3 and 4). The new warp (wmode=1) and the float versions of the old warp, mask and
+    blur (mask=0, types 0 and 1, wmode=0) are plain C++, no SIMD, so they are slower than the asm paths.
+  - Built and tested with kernels compared to a reference implementation, but the
+    integration (GetFrame, threadpool) of the new modes has only been compile-checked and
+    has to be validated in Avisynth+ with a Visual Studio 2010 build.
+  - aBlur / aWarpSharp2 type 2 requires blurV=blur and blurVC=blurC.
+  - aWarp4 has no wmode parameter (SEt warp only).
+  - With original=true the results can differ slightly from the old dedicated code at the
+    frame borders (the old code could read outside the rows, the new one repeats the edge sample).
 
 
 Copyright (C) 2003 MarcFD, 2012 Skakov Pavel, 2015 _08, Firesledge, 2016 pinterf

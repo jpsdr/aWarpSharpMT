@@ -58,8 +58,8 @@ class aWarpSharp : public GenericVideoFilter
 public:
 	aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_type, int _depth, int _chroma, int _depthC, 
 		bool _cplace_mpeg2_flag, int _blur_levelV, int _depthV, int _depthVC, int _blur_levelC, int _blur_levelVC,
-		int _threshC,bool _original, int _original_depth, bool _original_show, int _original_bm,
-		uint8_t _threads,bool _sleep, bool negativePrefetch, bool _avsp, IScriptEnvironment *env);
+		int _threshC,bool _original, int _original_depth, bool _original_show,
+		int _mask,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch, bool _avsp, IScriptEnvironment *env);
 	virtual ~aWarpSharp();
 
 	PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment *env);
@@ -75,7 +75,10 @@ private:
 	int blur_type;
 	bool cplace_mpeg2_flag;
 	bool original,original_show;
-	int original_depth,original_bm;
+	int original_depth;
+	int mdepth,mdepthV,mdepthC,mdepthVC; // depths on the scale of MarcFD warp
+	int mask; // 0: SEt mask, 1: MarcFD mask
+	int wmode; // 0: SEt warp, 1: MarcFD warp
 
 	bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;
 	uint8_t pixelsize; // AVS16
@@ -161,7 +164,7 @@ class aWarp : public GenericVideoFilter
 {
 public:
   aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, bool _cplace_mpeg2_flag,
-	  int _depthV, int _depthVC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+	  int _depthV, int _depthVC,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	  bool _avsp, IScriptEnvironment *env);
   virtual ~aWarp();
 
@@ -173,6 +176,7 @@ private:
   int depth,depthV;
   int depthC,depthVC;
   int chroma;
+  int wmode;
   bool cplace_mpeg2_flag;
 
   bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;
