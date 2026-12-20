@@ -3254,6 +3254,130 @@ static void MarcBlur_V2_MT(unsigned char *psrc,const unsigned char *ptmp,const i
 }
 
 
+// SSE2 versions of the two passes on a row of the HQ blur (same integer/float operations as the C code, so identical
+// results). Return the number of samples done (multiple of 8 for the integers, 4 for float), the C code does the rest.
+static AVS_FORCEINLINE void Hq_Ld8(const uint8_t *p,__m128i &lo,__m128i &hi)
+{
+	const __m128i z=_mm_setzero_si128();
+	const __m128i v=_mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)p),z);
+
+	lo=_mm_unpacklo_epi16(v,z);
+	hi=_mm_unpackhi_epi16(v,z);
+}
+
+static AVS_FORCEINLINE void Hq_Ld8(const uint16_t *p,__m128i &lo,__m128i &hi)
+{
+	const __m128i z=_mm_setzero_si128();
+	const __m128i v=_mm_loadu_si128((const __m128i *)p);
+
+	lo=_mm_unpacklo_epi16(v,z);
+	hi=_mm_unpackhi_epi16(v,z);
+}
+
+// a+4*b+10*c+e on 4 lanes of 32 bits.
+static AVS_FORCEINLINE __m128i Hq_P1(const __m128i a,const __m128i b,const __m128i c,const __m128i e)
+{
+	return(_mm_add_epi32(_mm_add_epi32(_mm_add_epi32(a,_mm_slli_epi32(b,2)),_mm_add_epi32(_mm_slli_epi32(c,3),_mm_slli_epi32(c,1))),e));
+}
+
+template<typename T>
+static int32_t Hq_Pass1_Int(const T *a,const T *b,const T *c,const T *e,int32_t *row,const int32_t w)
+{
+	const int32_t wv=w-(w & 7);
+
+	for(int32_t x=0; x<wv; x+=8)
+	{
+		__m128i al,ah,bl,bh,cl,ch,el,eh;
+
+		Hq_Ld8(a+x,al,ah);
+		Hq_Ld8(b+x,bl,bh);
+		Hq_Ld8(c+x,cl,ch);
+		Hq_Ld8(e+x,el,eh);
+		_mm_storeu_si128((__m128i *)(row+x),Hq_P1(al,bl,cl,el));
+		_mm_storeu_si128((__m128i *)(row+x+4),Hq_P1(ah,bh,ch,eh));
+	}
+	return(wv);
+}
+
+static AVS_FORCEINLINE int32_t Hq_Pass1(const uint8_t *a,const uint8_t *b,const uint8_t *c,const uint8_t *e,int32_t *row,const int32_t w)
+{ return(Hq_Pass1_Int<uint8_t>(a,b,c,e,row,w)); }
+
+static AVS_FORCEINLINE int32_t Hq_Pass1(const uint16_t *a,const uint16_t *b,const uint16_t *c,const uint16_t *e,int32_t *row,const int32_t w)
+{ return(Hq_Pass1_Int<uint16_t>(a,b,c,e,row,w)); }
+
+static AVS_FORCEINLINE int32_t Hq_Pass1(const float *a,const float *b,const float *c,const float *e,float *row,const int32_t w)
+{
+	const int32_t wv=w-(w & 3);
+	const __m128 f4=_mm_set1_ps(4.0f),f10=_mm_set1_ps(10.0f);
+
+	for(int32_t x=0; x<wv; x+=4)
+	{
+		const __m128 v=_mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_loadu_ps(a+x),_mm_mul_ps(f4,_mm_loadu_ps(b+x))),
+			_mm_mul_ps(f10,_mm_loadu_ps(c+x))),_mm_loadu_ps(e+x));
+
+		_mm_storeu_ps(row+x,v);
+	}
+	return(wv);
+}
+
+// (row[x-2]+4*row[x-1]+6*row[x]+4*row[x+1]+row[x+2]+64)>>8 on 4 lanes.
+static AVS_FORCEINLINE __m128i Hq_P2(const int32_t *r)
+{
+	const __m128i m2=_mm_loadu_si128((const __m128i *)(r-2)),m1=_mm_loadu_si128((const __m128i *)(r-1));
+	const __m128i c0=_mm_loadu_si128((const __m128i *)r);
+	const __m128i p1=_mm_loadu_si128((const __m128i *)(r+1)),p2=_mm_loadu_si128((const __m128i *)(r+2));
+	__m128i v=_mm_add_epi32(m2,_mm_slli_epi32(_mm_add_epi32(m1,p1),2));
+
+	v=_mm_add_epi32(v,_mm_add_epi32(_mm_slli_epi32(c0,2),_mm_slli_epi32(c0,1)));
+	v=_mm_add_epi32(_mm_add_epi32(v,p2),_mm_set1_epi32(64));
+	return(_mm_srli_epi32(v,8));
+}
+
+static AVS_FORCEINLINE int32_t Hq_Pass2(uint8_t *c,const int32_t *row,const int32_t w)
+{
+	const int32_t wv=w-(w & 7);
+
+	for(int32_t x=0; x<wv; x+=8)
+	{
+		const __m128i v=_mm_packs_epi32(Hq_P2(row+x),Hq_P2(row+x+4));
+
+		_mm_storel_epi64((__m128i *)(c+x),_mm_packus_epi16(v,v));
+	}
+	return(wv);
+}
+
+static AVS_FORCEINLINE int32_t Hq_Pass2(uint16_t *c,const int32_t *row,const int32_t w)
+{
+	const int32_t wv=w-(w & 7);
+	const __m128i o=_mm_set1_epi32(32768),o16=_mm_set1_epi16((short)-32768);
+
+	for(int32_t x=0; x<wv; x+=8)
+	{
+		// unsigned saturation to 16 bits is not in SSE2: shift the range to signed, pack, shift back.
+		const __m128i v=_mm_packs_epi32(_mm_sub_epi32(Hq_P2(row+x),o),_mm_sub_epi32(Hq_P2(row+x+4),o));
+
+		_mm_storeu_si128((__m128i *)(c+x),_mm_add_epi16(v,o16));
+	}
+	return(wv);
+}
+
+static AVS_FORCEINLINE int32_t Hq_Pass2(float *c,const float *row,const int32_t w)
+{
+	const int32_t wv=w-(w & 3);
+	const __m128 f4=_mm_set1_ps(4.0f),f6=_mm_set1_ps(6.0f),k=_mm_set1_ps(1.0f/256.0f);
+
+	for(int32_t x=0; x<wv; x+=4)
+	{
+		__m128 v=_mm_add_ps(_mm_loadu_ps(row+x-2),_mm_mul_ps(f4,_mm_loadu_ps(row+x-1)));
+
+		v=_mm_add_ps(v,_mm_mul_ps(f6,_mm_loadu_ps(row+x)));
+		v=_mm_add_ps(v,_mm_mul_ps(f4,_mm_loadu_ps(row+x+1)));
+		v=_mm_add_ps(v,_mm_loadu_ps(row+x+2));
+		_mm_storeu_ps(c+x,_mm_mul_ps(v,k));
+	}
+	return(wv);
+}
+
 // Type 2 (bm=0 of the original, HQ), one pass in place, row by row: each row reads the rows above as already blurred,
 // so it can't be split between threads. Rows 0, 1, h-2 and h-1 stay. Taps 1 4 10 1 on the rows y-2, y-1, y, y+2,
 // then 1 4 6 4 1 across (the edge sample repeated twice), divided by 256.
@@ -3274,10 +3398,13 @@ static void MarcBlur_HQ(unsigned char *psrc,const int32_t src_pitch,const int32_
 		T *c=(T *)(psrc+(ptrdiff_t)y*src_pitch);
 		const T *e=(const T *)(psrc+(ptrdiff_t)(y+2)*src_pitch);
 
-		for(int32_t x=0; x<w; x++) row[x]=(N)a[x]+4*(N)b[x]+10*(N)c[x]+(N)e[x];
+		int32_t x=Hq_Pass1(a,b,c,e,row,w);
+
+		for( ; x<w; x++) row[x]=(N)a[x]+4*(N)b[x]+10*(N)c[x]+(N)e[x];
 		row[-2]=row[-1]=row[0];
 		row[w]=row[w+1]=row[w-1];
-		for(int32_t x=0; x<w; x++)
+		x=Hq_Pass2(c,row,w);
+		for( ; x<w; x++)
 			c[x]=(T)div256_n(N(row[x-2]+4*row[x-1]+6*row[x]+4*row[x+1]+row[x+2]));
 	}
 }
