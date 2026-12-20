@@ -161,7 +161,7 @@ class aWarp : public GenericVideoFilter
 {
 public:
   aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, bool _cplace_mpeg2_flag,
-	  int _depthV, int _depthVC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+	  int _depthV, int _depthVC,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	  bool _avsp, IScriptEnvironment *env);
   virtual ~aWarp();
 
@@ -173,6 +173,7 @@ private:
   int depth,depthV;
   int depthC,depthVC;
   int chroma;
+  int wmode;
   bool cplace_mpeg2_flag;
 
   bool grey,avsp,isRGBPfamily,isAlphaChannel,has_at_least_v8;

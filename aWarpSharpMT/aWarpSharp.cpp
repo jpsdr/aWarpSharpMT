@@ -2377,6 +2377,151 @@ static void Warp2_32(const unsigned char *srcp8,const unsigned char *edgep8,unsi
 	warp_32_MT<2>(srcp8,edgep8,dstp8,src_pitch,edge_pitch,dst_pitch,width,height,depth,depthV,0,height);
 }
 
+// ***************************************
+// MarcFD's warp (aWarp wmode=1), 8 to 16 bits and float
+// ***************************************
+
+// MARCWARP_TEST_BEGIN
+static AVS_FORCEINLINE int64_t floor_div_64(const int64_t x,const int64_t d) { return((x>=0) ? (x/d):(-((-x+d-1)/d))); }
+
+// Rows [ymin,ymax) of the warp of the original aWarpSharp, for samples of 8 to 16 bits. The displacement is taken
+// from the mask gradient on the 8 bits scale, in 1/256 pixel (PMULHW then PADDSW of the original): the horizontal one
+// from the row above the sample, the vertical one from the rows above and below. depthH/depthV are in its units, which
+// are 256 times the ones of aWarpSharp2 (aWarpSharp: depth*blurlevel*128). The first and last rows are copied.
+// The original could read outside a row at the edges, here the edge sample is repeated.
+template<typename T>
+static void MarcWarp_MT(const unsigned char *srcp8,const unsigned char *edgep8,unsigned char *dstp8,const int32_t src_pitch_,
+	const int32_t edge_pitch_,const int32_t dst_pitch_,const int32_t width,const int32_t height,const int depthH,const int depthV,
+	const uint8_t bits_per_sample,const int32_t ymin,const int32_t ymax)
+{
+	const int32_t src_pitch=src_pitch_/(int32_t)sizeof(T);
+	const int32_t edge_pitch=edge_pitch_/(int32_t)sizeof(T);
+	const int32_t dst_pitch=dst_pitch_/(int32_t)sizeof(T);
+	const int32_t wm1=width-1;
+	const int64_t den=(int64_t)65536 << (bits_per_sample-8);
+
+	for (int32_t y=ymin; y<ymax; y++)
+	{
+		const T *src=(const T *)srcp8+(ptrdiff_t)y*src_pitch;
+		T *dst=(T *)dstp8+(ptrdiff_t)y*dst_pitch;
+
+		if ((y==0) || (y==(height-1)))
+		{
+			memcpy(dst,src,(size_t)width*sizeof(T));
+			continue;
+		}
+
+		const T *eu=(const T *)edgep8+(ptrdiff_t)(y-1)*edge_pitch;
+		const T *ed=(const T *)edgep8+(ptrdiff_t)(y+1)*edge_pitch;
+
+		for (int32_t x=0; x<width; x++)
+		{
+			const int gx=(int)eu[max(0,x-1)]-(int)eu[min(wm1,x+1)];
+			const int gy=(int)eu[x]-(int)ed[x];
+			const int dx=(int)max((int64_t)-32768,min((int64_t)32767,2*floor_div_64((int64_t)gx*128*depthH,den)));
+			int dy=(int)max((int64_t)-32768,min((int64_t)32767,2*floor_div_64((int64_t)gy*128*depthV,den)));
+
+			dy=max(max(-y*256,-16384),min(dy,min((height-1-y)*256-1,16384)));
+
+			const int ix=floor_div(dx,256),iy=floor_div(dy,256);
+			int sx=x+ix;
+			const int sy=y+iy;
+			int fx=dx-ix*256;
+			const int fy=dy-iy*256;
+
+			if ((sx<0) || (sx>=wm1))
+			{
+				sx=max(0,min(sx,wm1));
+				fx=0;
+			}
+
+			const int sx1=min(sx+1,wm1);
+			const T *a=(const T *)srcp8+(ptrdiff_t)min(sy,height-1)*src_pitch;
+			const T *b=(const T *)srcp8+(ptrdiff_t)min(sy+1,height-1)*src_pitch;
+			const int top=((int)a[sx]*(256-fx)+(int)a[sx1]*fx+128)/256;
+			const int bot=((int)b[sx]*(256-fx)+(int)b[sx1]*fx+128)/256;
+
+			dst[x]=(T)((top*(256-fy)+bot*fy+128)/256);
+		}
+	}
+}
+
+// Float samples: the same steps with exact fractions, the mask difference is brought to the 8 bits scale (*255).
+static void MarcWarp_32_MT(const unsigned char *srcp8,const unsigned char *edgep8,unsigned char *dstp8,const int32_t src_pitch_,
+	const int32_t edge_pitch_,const int32_t dst_pitch_,const int32_t width,const int32_t height,const int depthH,const int depthV,
+	const int32_t ymin,const int32_t ymax)
+{
+	const int32_t src_pitch=src_pitch_/(int32_t)sizeof(float);
+	const int32_t edge_pitch=edge_pitch_/(int32_t)sizeof(float);
+	const int32_t dst_pitch=dst_pitch_/(int32_t)sizeof(float);
+	const int32_t wm1=width-1;
+	const float depthHf=(float)depthH,depthVf=(float)depthV;
+
+	for (int32_t y=ymin; y<ymax; y++)
+	{
+		const float *src=(const float *)srcp8+(ptrdiff_t)y*src_pitch;
+		float *dst=(float *)dstp8+(ptrdiff_t)y*dst_pitch;
+
+		if ((y==0) || (y==(height-1)))
+		{
+			memcpy(dst,src,(size_t)width*sizeof(float));
+			continue;
+		}
+
+		const float *eu=(const float *)edgep8+(ptrdiff_t)(y-1)*edge_pitch;
+		const float *ed=(const float *)edgep8+(ptrdiff_t)(y+1)*edge_pitch;
+
+		for (int32_t x=0; x<width; x++)
+		{
+			const float gx=eu[max(0,x-1)]-eu[min(wm1,x+1)];
+			const float gy=eu[x]-ed[x];
+			const float dx=max(-32768.0f,min(32767.0f,gx*255.0f*depthHf/256.0f));
+			float dy=max(-32768.0f,min(32767.0f,gy*255.0f*depthVf/256.0f));
+
+			dy=max(max(-(float)y*256.0f,-16384.0f),min(dy,min((float)(height-1-y)*256.0f-1.0f,16384.0f)));
+
+			const float sxf=(float)x+dx/256.0f,syf=(float)y+dy/256.0f;
+			int sx=(int)floor(sxf);
+			const int sy=(int)floor(syf);
+			float fx=sxf-(float)sx;
+			const float fy=syf-(float)sy;
+
+			if ((sx<0) || (sx>=wm1))
+			{
+				sx=max(0,min(sx,wm1));
+				fx=0.0f;
+			}
+
+			const int sx1=min(sx+1,wm1);
+			const float *a=(const float *)srcp8+(ptrdiff_t)min(sy,height-1)*src_pitch;
+			const float *b=(const float *)srcp8+(ptrdiff_t)min(sy+1,height-1)*src_pitch;
+			const float top=a[sx]+(a[sx1]-a[sx])*fx;
+			const float bot=b[sx]+(b[sx1]-b[sx])*fx;
+
+			dst[x]=top+(bot-top)*fy;
+		}
+	}
+}
+// MARCWARP_TEST_END
+
+
+// Warp of the original aWarpSharp of a whole plane (single thread), row_size in bytes.
+static void MarcWarp_Plane(const unsigned char *psrc,const unsigned char *pedg,unsigned char *pdst,const int32_t src_pitch,
+	const int32_t edg_pitch,const int32_t dst_pitch,const int32_t dst_row_size,const int32_t dst_height,const int depth,
+	const int depthV,const uint8_t pixelsize,const uint8_t bits_per_pixel)
+{
+	if (pixelsize==1)
+		MarcWarp_MT<uint8_t>(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size,dst_height,depth,depthV,8,0,dst_height);
+	else
+	{
+		if (pixelsize==2)
+			MarcWarp_MT<uint16_t>(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size >> 1,dst_height,depth,depthV,
+				bits_per_pixel,0,dst_height);
+		else
+			MarcWarp_32_MT(psrc,pedg,pdst,src_pitch,edg_pitch,dst_pitch,dst_row_size >> 2,dst_height,depth,depthV,0,dst_height);
+	}
+}
+
 static void Warp0_8(const unsigned char *psrc,const unsigned char *pedg,unsigned char *pdst,const int32_t src_pitch,
 	const int32_t edg_pitch,const int32_t dst_pitch,const int32_t dst_row_size,const int32_t dst_height,int32_t depthH,
 	int32_t depthV)
@@ -9115,10 +9260,10 @@ PVideoFrame __stdcall aBlur::GetFrame(int n, IScriptEnvironment *env)
 
 
 aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, bool _cplace_mpeg2_flag,
-	int _depthV, int _depthVC,uint8_t _threads,bool _sleep, bool negativePrefetch,
+	int _depthV, int _depthVC,int _wmode,uint8_t _threads,bool _sleep, bool negativePrefetch,
 	bool _avsp, IScriptEnvironment *env) :
     GenericVideoFilter(_child), edges(_edges), depth(_depth), chroma(_chroma), depthC(_depthC), cplace_mpeg2_flag(_cplace_mpeg2_flag),
-		depthV(_depthV),depthVC(_depthVC),sleep(_sleep),threads(_threads),avsp(_avsp)
+		depthV(_depthV),depthVC(_depthVC),wmode(_wmode),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
     const VideoInfo &vi2 = edges->GetVideoInfo();
 
@@ -9162,6 +9307,11 @@ aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, b
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aWarp: 'depthVC' must be -128..127");
+	}
+	if ((wmode<0) || (wmode>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aWarp: 'wmode' must be 0,1");
 	}
 
     if ((vi.width!=vi2.width) || (vi.height!=vi2.height))
@@ -9377,6 +9527,115 @@ void aWarp::StaticThreadpool(void *ptr)
 				mt_data_inf->row_size_V1 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC,ptrClass->depthVC,
 				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
 			break;
+			// MarcFD warp (wmode=1), 8 bits, 16 bits, float
+		case 25 :
+			MarcWarp_MT<uint8_t>((const unsigned char*)mt_data_inf->src_Y1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_Y1,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y1,
+				mt_data_inf->row_size_Y1,mt_data_inf->dst_Y_h,ptrClass->depth*256,ptrClass->depthV*256,8,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 26 :
+			MarcWarp_MT<uint8_t>((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_MT<uint8_t>((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_V2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 27 :
+			MarcWarp_MT<uint8_t>((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_MT<uint8_t>((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 28 :
+			MarcWarp_MT<uint8_t>((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_MT<uint8_t>((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,8,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 29 :
+			MarcWarp_MT<uint16_t>((const unsigned char*)mt_data_inf->src_Y1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_Y1,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y1,
+				mt_data_inf->row_size_Y1 >> 1,mt_data_inf->dst_Y_h,ptrClass->depth*256,ptrClass->depthV*256,ptrClass->bits_per_pixel,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 30 :
+			MarcWarp_MT<uint16_t>((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_MT<uint16_t>((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_V2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 31 :
+			MarcWarp_MT<uint16_t>((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_MT<uint16_t>((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 32 :
+			MarcWarp_MT<uint16_t>((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 1,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_MT<uint16_t>((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 1,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,ptrClass->bits_per_pixel,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 33 :
+			MarcWarp_32_MT((const unsigned char*)mt_data_inf->src_Y1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_Y1,mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_Y1,
+				mt_data_inf->row_size_Y1 >> 2,mt_data_inf->dst_Y_h,ptrClass->depth*256,ptrClass->depthV*256,
+				mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 34 :
+			MarcWarp_32_MT((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_32_MT((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_V2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 35 :
+			MarcWarp_32_MT((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_32_MT((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_U2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_U2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
+		case 36 :
+			MarcWarp_32_MT((const unsigned char*)mt_data_inf->src_U1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_U2,mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_U1,
+				mt_data_inf->row_size_U1 >> 2,mt_data_inf->dst_U_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			MarcWarp_32_MT((const unsigned char*)mt_data_inf->src_V1,(const unsigned char*)mt_data_inf->src_Y2,
+				(unsigned char*)mt_data_inf->dst_V1,mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_Y2,mt_data_inf->dst_pitch_V1,
+				mt_data_inf->row_size_V1 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC*256,ptrClass->depthVC*256,
+				mt_data_inf->src_UV_h_min,mt_data_inf->src_UV_h_max);
+			break;
 		default : break;
 	}
 }
@@ -9483,10 +9742,11 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 
 	uint8_t f_proc;
 	const uint8_t offs_16b=(pixelsize==1) ? 0:((pixelsize==2) ? 8:16);
+	const uint8_t offs_wm=(pixelsize==1) ? 25:((pixelsize==2) ? 29:33);
 
   if ((chroma<5) && ((depth!=0) || (depthV!=0)))
   {
-	  f_proc=1+offs_16b;
+	  f_proc=(wmode==0) ? (1+offs_16b):(offs_wm+0);
 
 	  for(uint8_t i=0; i<threads_number; i++)
 		  MT_ThreadGF[i].f_process=f_proc;
@@ -9526,7 +9786,7 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
   case 5 :
 	  if ((depthC!=0) || (depthVC!=0))
 	  {
-		  f_proc=2+offs_16b;
+		  f_proc=(wmode==0) ? (2+offs_16b):(offs_wm+1);
 
 		  for(uint8_t i=0; i<threads_number; i++)
 			  MT_ThreadGF[i].f_process=f_proc;
@@ -9576,7 +9836,7 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 		if (poolInterface->StartThreads(UserId,idxPool)) poolInterface->WaitThreadsEnd(UserId,idxPool);
       }
 
-	  f_proc=5+offs_16b;
+	  f_proc=(wmode==0) ? (5+offs_16b):(offs_wm+2);
 
 	  for(uint8_t i=0; i<threads_number; i++)
 		  MT_ThreadGF[i].f_process=f_proc;
@@ -9584,7 +9844,7 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
     }
     else
     {
-	  f_proc=7+offs_16b;
+	  f_proc=(wmode==0) ? (7+offs_16b):(offs_wm+3);
 
 	  for(uint8_t i=0; i<threads_number; i++)
 		  MT_ThreadGF[i].f_process=f_proc;
@@ -9610,7 +9870,9 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 
   if ((chroma<5) && ((depth!=0) || (depthV!=0)))
   {
-	  if (pixelsize==1)
+	  if (wmode==1)
+		  MarcWarp_Plane(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth,depthV,pixelsize,bits_per_pixel);
+	  else if (pixelsize==1)
 		  Warp0_8(psrc_Y,pedg_Y,pdst_Y,src_pitch_Y,edg_pitch_Y,dst_pitch_Y,dst_row_size_Y,dst_height_Y,depth,depthV);
 	  else
 	  {
@@ -9654,7 +9916,12 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
   case 5 :
 	  if ((depthC!=0) || (depthVC!=0))
 	  {
-		  if (pixelsize==1)
+		  if (wmode==1)
+		  {
+		  	MarcWarp_Plane(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
+		  	MarcWarp_Plane(psrc_V,pedg_V,pdst_V,src_pitch_V,edg_pitch_V,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+		  }
+		  else if (pixelsize==1)
 		  {
 			  Warp0_8(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC);
 			  Warp0_8(psrc_V,pedg_V,pdst_V,src_pitch_V,edg_pitch_V,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC);
@@ -9739,7 +10006,12 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
 		pedg_U = tmp->GetReadPtr(PLANAR_U);
 		edg_pitch_U = tmp_pitch_U;
       }
-	  if (pixelsize==1)
+	  if (wmode==1)
+	  {
+	  	MarcWarp_Plane(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
+	  	MarcWarp_Plane(psrc_V,pedg_U,pdst_V,src_pitch_V,edg_pitch_U,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+	  }
+	  else if (pixelsize==1)
 	  {
 		  Warp0_8(psrc_U,pedg_U,pdst_U,src_pitch_U,edg_pitch_U,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC);
 		  Warp0_8(psrc_V,pedg_U,pdst_V,src_pitch_V,edg_pitch_U,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC);
@@ -9764,7 +10036,12 @@ PVideoFrame __stdcall aWarp::GetFrame(int n, IScriptEnvironment *env)
     }
     else
     {
-		if (pixelsize==1)
+		if (wmode==1)
+		{
+			MarcWarp_Plane(psrc_U,pedg_Y,pdst_U,src_pitch_U,edg_pitch_Y,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC,pixelsize,bits_per_pixel);
+			MarcWarp_Plane(psrc_V,pedg_Y,pdst_V,src_pitch_V,edg_pitch_Y,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC,pixelsize,bits_per_pixel);
+		}
+		else if (pixelsize==1)
 		{
 			Warp0_8(psrc_U,pedg_Y,pdst_U,src_pitch_U,edg_pitch_Y,dst_pitch_U,dst_row_size_U,dst_height_U,depthC,depthVC);
 			Warp0_8(psrc_V,pedg_Y,pdst_V,src_pitch_V,edg_pitch_Y,dst_pitch_V,dst_row_size_V,dst_height_V,depthC,depthVC);
@@ -10909,7 +11186,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  args[7].Defined() ? depthVC=args[7].AsInt(128) : depthVC=depthC;
 
     return new aWarp(args[0].AsClip(),args[1].AsClip(),depth,args[3].AsInt(4),depthC,is_cplace_mpeg2(args,5),
-		depthV,depthVC,threads_number,sleep,negativePrefetch,avsp,env);
+		depthV,depthVC,args[15].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 5 :
@@ -11037,7 +11314,7 @@ AvisynthPluginInit3(IScriptEnvironment* env, const AVS_Linkage* const vectors)
   env->AddFunction("aBlur", "c[blur]i[type]i[chroma]i[blurV]i[blurC]i[blurVC]i" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)3);
   env->AddFunction("aWarp", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
-	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)4);
+	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[wmode]i", Create_aWarpSharp, (void*)4);
   env->AddFunction("aWarp4", "cc[depth]i[chroma]i[depthC]i[cplace]s[depthV]i[depthVC]i" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)5);
 
