@@ -6018,11 +6018,11 @@ static uint8_t CreateMTData(MT_Data_Info_WarpSharp MT_Data[],uint8_t threads_num
 aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_type, int _depth, int _chroma, int _depthC,
 	bool _cplace_mpeg2_flag, int _blur_levelV, int _depthV, int _depthVC, int _blur_levelC, int _blur_levelVC,
 	int _threshC,bool _original,int _original_depth,bool _original_show,int _original_bm,
-	uint8_t _threads,bool _sleep, bool negativePrefetch,bool _avsp,IScriptEnvironment *env) :
+	int _mask,uint8_t _threads,bool _sleep, bool negativePrefetch,bool _avsp,IScriptEnvironment *env) :
     GenericVideoFilter(_child), thresh(_thresh), blur_level(_blur_level), blur_type(_blur_type), depth(_depth),
 		chroma(_chroma), depthC(_depthC), cplace_mpeg2_flag(_cplace_mpeg2_flag), blur_levelV(_blur_levelV),
 		depthV(_depthV),depthVC(_depthVC),blur_levelC(_blur_levelC),blur_levelVC(_blur_levelVC),threshC(_threshC),
-		original(_original),original_show(_original_show),original_depth(_original_depth),original_bm(_original_bm),
+		original(_original),original_show(_original_show),original_depth(_original_depth),original_bm(_original_bm),mask(_mask),
 		sleep(_sleep),threads(_threads),avsp(_avsp)
 {
 	grey = vi.IsY();
@@ -6070,6 +6070,11 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 	{
 		if (threads>1) poolInterface->DeAllocateAllThreads(true);
 		env->ThrowError("aWarpSharp: 'blurVC' must be >=0");
+	}
+	if ((mask<0) || (mask>1))
+	{
+		if (threads>1) poolInterface->DeAllocateAllThreads(true);
+		env->ThrowError("aWarpSharp: 'mask' must be 0,1");
 	}
 	if ((blur_type<0) || (blur_type>1))
 	{
@@ -6693,6 +6698,46 @@ void aWarpSharp::StaticThreadpool(void *ptr)
 				mt_data_inf->row_size_V2 >> 2,mt_data_inf->dst_V_h,ptrClass->depthC,ptrClass->depthVC,
 				mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
 			break;
+			// MarcFD mask
+		case 140 :
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y2,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 141 :
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y2,
+				ptrClass->thresh,ptrClass->bits_per_pixel,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 142 :
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
+				mt_data_inf->src_pitch_Y1,mt_data_inf->src_pitch_Y2,mt_data_inf->src_Y_h,mt_data_inf->row_size_Y2,
+				ptrClass->thresh,mt_data_inf->src_Y_h_min,mt_data_inf->src_Y_h_max);
+			break;
+		case 143 :
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			Sobel_Orig_8_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 144 :
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			Sobel_Orig_16_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,ptrClass->bits_per_pixel,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
+		case 145 :
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_U1,(unsigned char *)mt_data_inf->dst_U1,
+				mt_data_inf->src_pitch_U1,mt_data_inf->src_pitch_U2,mt_data_inf->src_U_h,mt_data_inf->row_size_U1,
+				ptrClass->threshC,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			Sobel_Orig_32_MT((const unsigned char *)mt_data_inf->src_V1,(unsigned char *)mt_data_inf->dst_V1,
+				mt_data_inf->src_pitch_V1,mt_data_inf->src_pitch_V2,mt_data_inf->src_V_h,mt_data_inf->row_size_V1,
+				ptrClass->threshC,mt_data_inf->dst_UV_h_min,mt_data_inf->dst_UV_h_max);
+			break;
 		// Old original version
 		case 71 :
 			orig_Sobel_MT_c((const unsigned char *)mt_data_inf->src_Y1,(unsigned char *)mt_data_inf->dst_Y1,
@@ -7283,7 +7328,7 @@ NOT_ORIGINAL:
 
 		if (chroma!=5)
 		{
-			f_proc=1+offs_16b;
+			f_proc=(mask==0) ? (1+offs_16b):(140+(pixelsize >> 1));
 
 			for(uint8_t i=0; i<threads_number; i++)
 				MT_ThreadGF[i].f_process=f_proc;
@@ -7358,7 +7403,7 @@ NOT_ORIGINAL:
 			case 5 :
 				if ((depthC!=0) || (depthVC!=0))
 				{
-					f_proc=11+offs_16b;
+					f_proc=(mask==0) ? (11+offs_16b):(143+(pixelsize >> 1));
 
 					for(uint8_t i=0; i<threads_number; i++)
 						MT_ThreadGF[i].f_process=f_proc;
@@ -7448,7 +7493,16 @@ NOT_ORIGINAL:
 	{
 		if (chroma!=5)
 		{
-			if (pixelsize==1) Sobel_8(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh);
+			if (mask==1)
+			{
+				if (pixelsize==1) Sobel_Orig_8_MT(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh,0,src_height_Y);
+				else
+				{
+					if (pixelsize==2) Sobel_Orig_16_MT(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh,bits_per_pixel,0,src_height_Y);
+					else Sobel_Orig_32_MT(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh,0,src_height_Y);
+				}
+			}
+			else if (pixelsize==1) Sobel_8(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh);
 			else
 			{
 				if (pixelsize==2) Sobel_16(psrc_Y,dptmp_Y,src_pitch_Y,tmp_pitch_Y,src_height_Y,tmp_row_size_Y,thresh,bits_per_pixel);
@@ -7540,7 +7594,16 @@ NOT_ORIGINAL:
 			case 5 :
 				if ((depthC!=0) || (depthVC!=0))
 				{
-					if (pixelsize==1) Sobel_8(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC);
+					if (mask==1)
+					{
+						if (pixelsize==1) Sobel_Orig_8_MT(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC,0,src_height_U);
+						else
+						{
+							if (pixelsize==2) Sobel_Orig_16_MT(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC,bits_per_pixel,0,src_height_U);
+							else Sobel_Orig_32_MT(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC,0,src_height_U);
+						}
+					}
+					else if (pixelsize==1) Sobel_8(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC);
 					else
 					{
 						if (pixelsize==2) Sobel_16(psrc_U,dptmp_U,src_pitch_U,tmp_pitch_U,src_height_U,tmp_row_size_U,threshC,bits_per_pixel);
@@ -7595,7 +7658,16 @@ NOT_ORIGINAL:
 						else Warp0_32(psrc_U,ptmp_U,pdst_U,src_pitch_U,tmp_pitch_U,dst_pitch_U,dst_row_size_U >> 2,dst_height_U, depthC,depthVC);
 					}
 
-					if (pixelsize==1) Sobel_8(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC);
+					if (mask==1)
+					{
+						if (pixelsize==1) Sobel_Orig_8_MT(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC,0,src_height_V);
+						else
+						{
+							if (pixelsize==2) Sobel_Orig_16_MT(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC,bits_per_pixel,0,src_height_V);
+							else Sobel_Orig_32_MT(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC,0,src_height_V);
+						}
+					}
+					else if (pixelsize==1) Sobel_8(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC);
 					else
 					{
 						if (pixelsize==2) Sobel_16(psrc_V,dptmp_V,src_pitch_V,tmp_pitch_V,src_height_V,tmp_row_size_V,threshC,bits_per_pixel);
@@ -11105,7 +11177,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 	  args[13].Defined() ? threshC=args[13].AsInt(-1) : threshC=thresh;
 
     return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,args[5].AsInt(4),depthC,is_cplace_mpeg2(args,7),
-		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,2,threads_number,sleep,negativePrefetch,avsp,env);
+		blurV,depthV,depthVC,blurC,blurVC,threshC,false,0,false,2,args[21].AsInt(0),threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 1 :
@@ -11221,7 +11293,7 @@ AVSValue __cdecl Create_aWarpSharp(AVSValue args, void *user_data, IScriptEnviro
 
     return new aWarpSharp(args[0].AsClip(),thresh,blur,blurt,depth,(original && (cm==0)) ? 2 : ((cm<4)?map[cm]:-1),depthC,false,
 		blurV,depthV,depthVC,blurC,blurVC,threshC,original,original_depth,args[6].AsBool(false),args[5].AsInt(2),
-		threads_number,sleep,negativePrefetch,avsp,env);
+		0,threads_number,sleep,negativePrefetch,avsp,env);
 	break;
 	  }
   case 2 :
@@ -11578,7 +11650,7 @@ AvisynthPluginInit3(IScriptEnvironment* env, const AVS_Linkage* const vectors)
   aWarpSharp_Enable_AVX=(env->GetCPUFlags() & CPUF_AVX)!=0;
 
   env->AddFunction("aWarpSharp2", "c[thresh]i[blur]i[type]i[depth]i[chroma]i[depthC]i[cplace]s[blurV]i[depthV]i[depthVC]i" \
-	  "[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)0);
+	  "[blurC]i[blurVC]i[threshC]i[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i[mask]i", Create_aWarpSharp, (void*)0);
   env->AddFunction("aWarpSharp", "c[depth]f[blurlevel]i[thresh]f[cm]i[bm]i[show]b[original]b" \
 	  "[threads]i[logicalCores]b[MaxPhysCore]b[SetAffinity]b[sleep]b[prefetch]i[ThreadLevel]i", Create_aWarpSharp, (void*)1);
   env->AddFunction("aSobel", "c[thresh]i[chroma]i[threshC]i" \
