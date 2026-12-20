@@ -2636,6 +2636,84 @@ static AVS_FORCEINLINE N Sobel_Orig_Pixel(const N ul,const N uc,const N ur,const
 }
 
 
+// SSE2 version of the edge mask of the original, same operations as Sobel_Orig_Pixel (saturated additions, PAVG),
+// so the result is identical. Unaligned loads.
+template<typename T> struct SobVec;
+
+template<> struct SobVec<uint8_t>
+{
+	typedef __m128i V;
+	enum { N=16 };
+	static AVS_FORCEINLINE V ld(const uint8_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
+	static AVS_FORCEINLINE void st(uint8_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE V set(const int32_t v) { return(_mm_set1_epi8((char)v)); }
+	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu8(a,b)); }
+	static AVS_FORCEINLINE V absd(const V a,const V b) { return(_mm_or_si128(_mm_subs_epu8(a,b),_mm_subs_epu8(b,a))); }
+	static AVS_FORCEINLINE V wrapadd(const V a,const V b,const V wrap) { return(_mm_and_si128(_mm_add_epi8(a,b),wrap)); }
+	static AVS_FORCEINLINE V vmin(const V a,const V b) { return(_mm_min_epu8(a,b)); }
+	static AVS_FORCEINLINE V addmin(const V a,const V b,const V) { return(_mm_adds_epu8(a,b)); }
+};
+
+template<> struct SobVec<uint16_t>
+{
+	typedef __m128i V;
+	enum { N=8 };
+	static AVS_FORCEINLINE V ld(const uint16_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
+	static AVS_FORCEINLINE void st(uint16_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE V set(const int32_t v) { return(_mm_set1_epi16((short)v)); }
+	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu16(a,b)); }
+	static AVS_FORCEINLINE V absd(const V a,const V b) { return(_mm_or_si128(_mm_subs_epu16(a,b),_mm_subs_epu16(b,a))); }
+	static AVS_FORCEINLINE V wrapadd(const V a,const V b,const V wrap) { return(_mm_and_si128(_mm_add_epi16(a,b),wrap)); }
+	static AVS_FORCEINLINE V vmin(const V a,const V b) { return(_mm_sub_epi16(a,_mm_subs_epu16(a,b))); } // SSE2 min_epu16
+	static AVS_FORCEINLINE V addmin(const V a,const V b,const V pmax) { return(vmin(_mm_adds_epu16(a,b),pmax)); }
+};
+
+template<> struct SobVec<float>
+{
+	typedef __m128 V;
+	enum { N=4 };
+	static AVS_FORCEINLINE V ld(const float *p) { return(_mm_loadu_ps(p)); }
+	static AVS_FORCEINLINE void st(float *p,const V v) { _mm_storeu_ps(p,v); }
+	static AVS_FORCEINLINE V set(const float v) { return(_mm_set1_ps(v)); }
+	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_mul_ps(_mm_add_ps(a,b),_mm_set1_ps(0.5f))); }
+	static AVS_FORCEINLINE V absd(const V a,const V b) { return(_mm_andnot_ps(_mm_set1_ps(-0.0f),_mm_sub_ps(a,b))); }
+	static AVS_FORCEINLINE V wrapadd(const V a,const V b,const V wrap)
+	{
+		const V s=_mm_add_ps(a,b);
+
+		return(_mm_sub_ps(s,_mm_and_ps(_mm_cmpge_ps(s,wrap),wrap)));
+	}
+	static AVS_FORCEINLINE V vmin(const V a,const V b) { return(_mm_min_ps(a,b)); }
+	static AVS_FORCEINLINE V addmin(const V a,const V b,const V pmax) { return(_mm_min_ps(_mm_add_ps(a,b),pmax)); }
+};
+
+// Columns x, x+N... while the neighbours x-1 and x+N are inside the row. Returns the next x.
+template<typename T,typename N>
+static int32_t Sobel_Orig_Row_Simd(T *o,const T *u,const T *m,const T *d,int32_t x,const int32_t w,const N thresh,const N pmax,
+	const N wrap)
+{
+	typedef SobVec<T> S;
+	const typename S::V vt=S::set(thresh),vp=S::set(pmax),vw=S::set(wrap);
+
+	for( ; x+S::N+1<=w; x+=S::N)
+	{
+		const typename S::V ul=S::ld(u+x-1),uc=S::ld(u+x),ur=S::ld(u+x+1);
+		const typename S::V ml=S::ld(m+x-1),mr=S::ld(m+x+1);
+		const typename S::V dl=S::ld(d+x-1),dc=S::ld(d+x),dr=S::ld(d+x+1);
+		const typename S::V top=S::avg(ul,ur),bottom=S::avg(dl,dr);
+		const typename S::V v=S::absd(S::avg(uc,top),S::avg(dc,bottom));
+		const typename S::V h=S::absd(S::avg(ml,S::avg(ul,dl)),S::avg(mr,S::avg(top,bottom)));
+		const typename S::V sum=S::wrapadd(h,v,vw);
+		typename S::V e=S::addmin(S::addmin(sum,sum,vp),sum,vp);
+
+		e=S::addmin(e,S::absd(h,v),vp);
+		e=S::addmin(S::addmin(e,e,vp),e,vp);
+		S::st(o+x,S::vmin(e,vt));
+	}
+	return(x);
+}
+
+
 // Every column and row, neighbours clamped at the borders. T: sample type, N: type of the computation.
 template<typename T,typename N>
 static void Sobel_Orig_Rows(const unsigned char *psrc,unsigned char *pdst,const int32_t src_pitch,const int32_t dst_pitch,
@@ -2648,7 +2726,14 @@ static void Sobel_Orig_Rows(const unsigned char *psrc,unsigned char *pdst,const 
 		const T *d=(const T *)(psrc+(ptrdiff_t)min(src_height-1,y+1)*src_pitch);
 		T *o=(T *)(pdst+(ptrdiff_t)y*dst_pitch);
 
-		for(int32_t x=0; x<w; x++)
+		int32_t x=0;
+
+		if (w>1)
+		{
+			o[0]=(T)Sobel_Orig_Pixel<N>((N)u[0],(N)u[0],(N)u[1],(N)m[0],(N)m[1],(N)d[0],(N)d[0],(N)d[1],thresh,pmax,wrap);
+			x=Sobel_Orig_Row_Simd<T,N>(o,u,m,d,1,w,thresh,pmax,wrap);
+		}
+		for( ; x<w; x++)
 		{
 			const int32_t l=max(0,x-1),r=min(w-1,x+1);
 
@@ -2897,6 +2982,120 @@ static AVS_FORCEINLINE N Marc_Blur7(const N *q)
 }
 
 
+// SSE2 versions of the rows of the fast blurs (the C ones stay for the borders and the end of the rows). Everything is
+// computed with the same tree of averages as the C code: PAVGB/PAVGW are (a+b+1)>>1, float is (a+b)*0.5, so the
+// results are identical. Unaligned loads, no constraint on the alignment of the planes.
+template<typename T> struct MarcVec;
+
+template<> struct MarcVec<uint8_t>
+{
+	typedef __m128i V;
+	enum { N=16 };
+	static AVS_FORCEINLINE V ld(const uint8_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
+	static AVS_FORCEINLINE void st(uint8_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu8(a,b)); }
+};
+
+template<> struct MarcVec<uint16_t>
+{
+	typedef __m128i V;
+	enum { N=8 };
+	static AVS_FORCEINLINE V ld(const uint16_t *p) { return(_mm_loadu_si128((const __m128i *)p)); }
+	static AVS_FORCEINLINE void st(uint16_t *p,const V v) { _mm_storeu_si128((__m128i *)p,v); }
+	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_avg_epu16(a,b)); }
+};
+
+template<> struct MarcVec<float>
+{
+	typedef __m128 V;
+	enum { N=4 };
+	static AVS_FORCEINLINE V ld(const float *p) { return(_mm_loadu_ps(p)); }
+	static AVS_FORCEINLINE void st(float *p,const V v) { _mm_storeu_ps(p,v); }
+	static AVS_FORCEINLINE V avg(const V a,const V b) { return(_mm_mul_ps(_mm_add_ps(a,b),_mm_set1_ps(0.5f))); }
+};
+
+// Same tree as Marc_Blur7.
+template<typename T>
+static AVS_FORCEINLINE typename MarcVec<T>::V Marc_Blur7_V(const typename MarcVec<T>::V *q)
+{
+	typedef MarcVec<T> M;
+	const typename M::V outer=M::avg(M::avg(q[6],q[5]),M::avg(q[4],q[3]));
+	const typename M::V inner=M::avg(M::avg(q[2],q[1]),q[0]);
+
+	return(M::avg(M::avg(outer,inner),inner));
+}
+
+// Vertical step, one row, mode as in MarcBlur_V7_MT. Returns the number of samples done (multiple of the vector size).
+template<typename T>
+static int32_t MarcV7_Row_Simd(T *d,const T *const *up,const T *const *dn,const int32_t mode,const int32_t w)
+{
+	typedef MarcVec<T> M;
+	const int32_t wv=w-(w % M::N);
+
+	for(int32_t x=0; x<wv; x+=M::N)
+	{
+		typename M::V q[7];
+
+		q[0]=M::ld(dn[0]+x);
+		for(int32_t k=1; k<=6; k++)
+			q[k]=(mode==0) ? M::ld(dn[k]+x):((mode==2) ? M::ld(up[k]+x):M::avg(M::ld(up[k]+x),M::ld(dn[k]+x)));
+		M::st(d+x,Marc_Blur7_V<T>(q));
+	}
+	return(wv);
+}
+
+// Vertical step of type 3, one row.
+template<typename T>
+static int32_t MarcV2_Row_Simd(T *d,const T *a,const T *b,const T *c,const T *e,const int32_t w)
+{
+	typedef MarcVec<T> M;
+	const int32_t wv=w-(w % M::N);
+
+	for(int32_t x=0; x<wv; x+=M::N)
+	{
+		const typename M::V vc=M::ld(c+x);
+
+		M::st(d+x,M::avg(M::avg(vc,M::avg(M::ld(b+x),vc)),M::avg(M::ld(a+x),M::ld(e+x))));
+	}
+	return(wv);
+}
+
+// Horizontal steps, from x (the borders before it are done by the caller), while the 6 (or 2) neighbours on both sides
+// are inside the row. Returns the next x.
+template<typename T>
+static int32_t MarcH6_Row_Simd(T *d,const T *s,int32_t x,const int32_t w)
+{
+	typedef MarcVec<T> M;
+
+	for( ; x+M::N+6<=w; x+=M::N)
+	{
+		const typename M::V a12=M::avg(M::avg(M::ld(s+x-1),M::ld(s+x+1)),M::avg(M::ld(s+x-2),M::ld(s+x+2)));
+		const typename M::V a34=M::avg(M::avg(M::ld(s+x-3),M::ld(s+x+3)),M::avg(M::ld(s+x-4),M::ld(s+x+4)));
+		const typename M::V a56=M::avg(M::avg(M::ld(s+x-5),M::ld(s+x+5)),M::avg(M::ld(s+x-6),M::ld(s+x+6)));
+		const typename M::V a012=M::avg(M::ld(s+x),a12);
+		const typename M::V a3456=M::avg(a34,a56);
+
+		M::st(d+x,M::avg(a012,M::avg(a012,a3456)));
+	}
+	return(x);
+}
+
+template<typename T>
+static int32_t MarcH2_Row_Simd(T *d,const T *s,int32_t x,const int32_t w)
+{
+	typedef MarcVec<T> M;
+
+	for( ; x+M::N+2<=w; x+=M::N)
+	{
+		const typename M::V l1r1=M::avg(M::ld(s+x-1),M::ld(s+x+1));
+		const typename M::V l2r2=M::avg(M::ld(s+x-2),M::ld(s+x+2));
+
+		M::st(d+x,M::avg(M::avg(M::ld(s+x),l1r1),l2r2));
+	}
+	return(x);
+}
+
+
 // Type 4 (bm=2 of the original), horizontal step psrc -> ptmp: radius 6, neighbours clamped to the row.
 template<typename T,typename N>
 static void MarcBlur_H6_MT(const unsigned char *psrc,unsigned char *ptmp,const int32_t src_pitch,const int32_t tmp_pitch,
@@ -2915,7 +3114,20 @@ static void MarcBlur_H6_MT(const unsigned char *psrc,unsigned char *ptmp,const i
 			memcpy(d,s,(size_t)w*sizeof(T));
 			continue;
 		}
-		for(int32_t x=0; x<w; x++)
+		int32_t x=0;
+
+		for( ; x<min(6,w); x++)
+		{
+			const N a12=avg_n(avg_n((N)s[max(0,x-1)],(N)s[min(wm1,x+1)]),avg_n((N)s[max(0,x-2)],(N)s[min(wm1,x+2)]));
+			const N a34=avg_n(avg_n((N)s[max(0,x-3)],(N)s[min(wm1,x+3)]),avg_n((N)s[max(0,x-4)],(N)s[min(wm1,x+4)]));
+			const N a56=avg_n(avg_n((N)s[max(0,x-5)],(N)s[min(wm1,x+5)]),avg_n((N)s[max(0,x-6)],(N)s[min(wm1,x+6)]));
+			const N a012=avg_n((N)s[x],a12);
+			const N a3456=avg_n(a34,a56);
+
+			d[x]=(T)avg_n(a012,avg_n(a012,a3456));
+		}
+		x=MarcH6_Row_Simd<T>(d,s,x,w);
+		for( ; x<w; x++)
 		{
 			const N a12=avg_n(avg_n((N)s[max(0,x-1)],(N)s[min(wm1,x+1)]),avg_n((N)s[max(0,x-2)],(N)s[min(wm1,x+2)]));
 			const N a34=avg_n(avg_n((N)s[max(0,x-3)],(N)s[min(wm1,x+3)]),avg_n((N)s[max(0,x-4)],(N)s[min(wm1,x+4)]));
@@ -2954,7 +3166,10 @@ static void MarcBlur_V7_MT(unsigned char *psrc,const unsigned char *ptmp,const i
 			up[i]=(const T *)(ptmp+(ptrdiff_t)max(0,min(h-1,y-i))*tmp_pitch);
 			dn[i]=(const T *)(ptmp+(ptrdiff_t)max(0,min(h-1,y+i))*tmp_pitch);
 		}
-		for(int32_t x=0; x<w; x++)
+		int32_t x=0;
+
+		x=MarcV7_Row_Simd<T>(d,up,dn,mode,w);
+		for( ; x<w; x++)
 		{
 			N q[7];
 
@@ -2986,7 +3201,17 @@ static void MarcBlur_H2_MT(const unsigned char *psrc,unsigned char *ptmp,const i
 			memcpy(d,s,(size_t)w*sizeof(T));
 			continue;
 		}
-		for(int32_t x=0; x<w; x++)
+		int32_t x=0;
+
+		for( ; x<min(2,w); x++)
+		{
+			const N l1=(N)s[max(0,x-1)],r1=(N)s[min(wm1,x+1)];
+			const N l2=(N)s[max(0,x-2)],r2=(N)s[min(wm1,x+2)];
+
+			d[x]=(T)avg_n(avg_n((N)s[x],avg_n(l1,r1)),avg_n(l2,r2));
+		}
+		x=MarcH2_Row_Simd<T>(d,s,x,w);
+		for( ; x<w; x++)
 		{
 			const N l1=(N)s[max(0,x-1)],r1=(N)s[min(wm1,x+1)];
 			const N l2=(N)s[max(0,x-2)],r2=(N)s[min(wm1,x+2)];
@@ -3020,7 +3245,10 @@ static void MarcBlur_V2_MT(unsigned char *psrc,const unsigned char *ptmp,const i
 		const T *e=(const T *)(ptmp+(ptrdiff_t)(y+2)*tmp_pitch);
 		T *d=(T *)(psrc+(ptrdiff_t)y*src_pitch);
 
-		for(int32_t x=0; x<w; x++)
+		int32_t x=0;
+
+		x=MarcV2_Row_Simd<T>(d,a,b,c,e,w);
+		for( ; x<w; x++)
 			d[x]=(T)avg_n(avg_n((N)c[x],avg_n((N)b[x],(N)c[x])),avg_n((N)a[x],(N)e[x]));
 	}
 }
