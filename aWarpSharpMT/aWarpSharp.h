@@ -17,7 +17,7 @@
 #include "./avisynth.h"
 #include "./ThreadPoolInterface.h"
 
-#define AWARPSHARP_VERSION "aWarpSharpMT 2.2.1 JPSDR"
+#define AWARPSHARP_VERSION "aWarpSharpMT 2.3.0 JPSDR"
 
 typedef struct _MT_Data_Info_WarpSharp
 {
