@@ -5800,6 +5800,9 @@ aWarpSharp::aWarpSharp(PClip _child, int _thresh, int _blur_level, int _blur_typ
 		original(_original),original_show(_original_show),original_depth(_original_depth),mask(_mask),wmode(_wmode),
 		sleep(_sleep),threads(_threads),avsp(_avsp)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("aWarpSharp: FLOAT16 is not supported.");	
+
 	grey = vi.IsY();
 	isRGBPfamily = vi.IsPlanarRGB() || vi.IsPlanarRGBA();
 	isAlphaChannel = vi.IsYUVA() || vi.IsPlanarRGBA();
@@ -7857,6 +7860,9 @@ aSobel::aSobel(PClip _child, int _thresh, int _chroma, int _threshC,int _mask,ui
 	bool _avsp, IScriptEnvironment *env) :
     GenericVideoFilter(_child), thresh(_thresh), chroma(_chroma),threshC(_threshC),mask(_mask),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("aSobel: FLOAT16 is not supported.");	
+
 	grey = vi.IsY();
 	isRGBPfamily = vi.IsPlanarRGB() || vi.IsPlanarRGBA();
 	isAlphaChannel = vi.IsYUVA() || vi.IsPlanarRGBA();
@@ -8293,6 +8299,9 @@ aBlur::aBlur(PClip _child, int _blur_level, int _blur_type, int _chroma, int _bl
     GenericVideoFilter(_child), blur_level(_blur_level), blur_type(_blur_type), chroma(_chroma),blur_levelV(_blur_levelV),
 		blur_levelC(_blur_levelC),blur_levelVC(_blur_levelVC),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("aBlur: FLOAT16 is not supported.");	
+
 	grey = vi.IsY();
 	isRGBPfamily = vi.IsPlanarRGB() || vi.IsPlanarRGBA();
 	isAlphaChannel = vi.IsYUVA() || vi.IsPlanarRGBA();
@@ -9656,6 +9665,9 @@ aWarp::aWarp(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC, b
     GenericVideoFilter(_child), edges(_edges), depth(_depth), chroma(_chroma), depthC(_depthC), cplace_mpeg2_flag(_cplace_mpeg2_flag),
 		depthV(_depthV),depthVC(_depthVC),wmode(_wmode),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("aWarp: FLOAT16 is not supported.");	
+
     const VideoInfo &vi2 = edges->GetVideoInfo();
 
 	grey = vi.IsY();
@@ -10477,6 +10489,9 @@ aWarp4::aWarp4(PClip _child, PClip _edges, int _depth, int _chroma, int _depthC,
     GenericVideoFilter(_child), edges(_edges), depth(_depth), chroma(_chroma), depthC(_depthC), cplace_mpeg2_flag(_cplace_mpeg2_flag),
 		depthV(_depthV),depthVC(_depthVC),sleep(_sleep),threads(_threads),avsp(_avsp)
 {
+	if (vi.IsFloat16())
+		env->ThrowError("aWarp4: FLOAT16 is not supported.");	
+
     const VideoInfo &vi2 = edges->GetVideoInfo();
 
 	grey = vi.IsY();
